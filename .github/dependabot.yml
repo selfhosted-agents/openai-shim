@@ -1,5 +1,5 @@
-# Only the GitHub Actions the workflow pins by tag float; the package has no runtime
-# dependencies, and its dev tools are pinned by range.
+# The GitHub Actions are pinned by commit SHA and move only by a reviewed Dependabot PR; the package has no
+# runtime dependencies, and its dev tools are pinned by range.
 version: 2
 updates:
   - package-ecosystem: "github-actions"

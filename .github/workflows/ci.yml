@@ -1,5 +1,9 @@
 name: ci
 
+# Every action is pinned by full commit SHA (its tag in the comment), so a moved or compromised tag changes nothing; a pin
+# moves only by a reviewed PR, which Dependabot opens weekly. Checkout keeps no token on disk (persist-credentials: false)
+# and no cache is restored, so one run's files never reach another's.
+
 on:
   push:
     branches: [main]
@@ -23,10 +27,12 @@ jobs:
         os: [ubuntu-latest, macos-latest]
         python: ["3.11", "3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          enable-cache: true
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
       - name: interpreter
         run: uv run --python ${{ matrix.python }} python -VV
       - name: test
@@ -36,7 +42,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
       - run: uvx ruff check .
       - run: uv build --wheel
