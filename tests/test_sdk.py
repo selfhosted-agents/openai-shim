@@ -25,7 +25,7 @@ def test_chat_completion(serve):
     assert reply.choices[0].message.content == "OK"
     assert reply.choices[0].finish_reason == "stop"
     assert reply.model == "claude/haiku"
-    assert reply.usage.completion_tokens == 81 and reply.usage.total_tokens > 28_000
+    assert reply.usage.completion_tokens == 81 and reply.usage.total_tokens == 531 + 81 + 20_000 + 7_000
     assert reply.model_extra["x_cost_usd"] == pytest.approx(0.0173709)
 
 
