@@ -1,0 +1,110 @@
+# openai-shim
+
+A local OpenAI-compatible endpoint backed by vendor CLIs in headless mode, with no runtime dependencies.
+
+## Run it
+
+You need Python 3.11+ and a supported CLI, signed in or with its API key set: [Claude Code](https://code.claude.com) or [Codex](https://github.com/openai/codex).
+
+```bash
+uvx openai-shim serve              # or: pip install openai-shim && openai-shim serve
+```
+
+From a clone: `uv run openai-shim serve`. It listens on `http://127.0.0.1:8765/v1`; `serve --help` lists the options.
+
+## Use it
+
+The model id is `provider/model`, such as `claude/sonnet` or `codex/default`. A bare id such as `sonnet` goes to the default provider, `claude`.
+
+```console
+$ curl -s http://127.0.0.1:8765/v1/chat/completions \
+    -H 'Content-Type: application/json' \
+    -d '{"model":"claude/sonnet","messages":[{"role":"user","content":"Reply with exactly: OK"}]}'
+{"id":"chatcmpl-0123456789abcdef01234567","object":"chat.completion","model":"claude/sonnet",
+ "choices":[{"index":0,"message":{"role":"assistant","content":"OK","refusal":null},
+ "finish_reason":"stop"}],"usage":{"prompt_tokens":522,"completion_tokens":43,"total_tokens":565,
+ "prompt_tokens_details":{"cached_tokens":0}},"x_cost_usd":0.000737}
+```
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8765/v1", api_key="unused")
+for model in ("claude/sonnet", "sonnet"):   # the same model, named both ways
+    reply = client.chat.completions.create(model=model, messages=[{"role": "user", "content": "Hello"}])
+    print(reply.choices[0].message.content)  # add stream=True for server-sent events
+```
+
+`GET /v1/models` lists the prefixed ids, `GET /health` says which providers can run. If you set `OPENAI_SHIM_API_KEY`, clients send that value as the API key.
+
+## More than one provider
+
+One port serves every provider. `--only codex` serves just one, and separate ports are separate processes. A config file sets each provider's CLI path, listed models and default effort:
+
+```toml
+# openai-shim serve --config config.toml
+[providers.claude]
+bin = "/opt/bin/claude"
+models = ["sonnet", "opus"]
+effort = "medium"
+```
+
+The same options exist as flags: `--default-provider NAME`, `--bin NAME=PATH`, `--models NAME=A,B`, `--effort NAME=LEVEL`.
+
+## Parameters
+
+| Parameter | What happens |
+|---|---|
+| `model` | `provider/model`, or a bare id for the default provider; any model id the CLI accepts works |
+| `messages` | `system` and `developer` become the system prompt; earlier turns become a delimited transcript; the last user message is the ask. Text, and images in user messages on Claude (`image_url` with a base64 PNG, JPEG, GIF or WebP data URL of at most 5 MB, or an https link that Anthropic fetches). Assistant `tool_calls` and `tool` messages are accepted |
+| `stream`, `stream_options.include_usage` | Server-sent events; a final usage chunk on request |
+| `reasoning_effort` | Passed to the provider as its effort level; `none` turns Claude's thinking off |
+| `response_format` | `json_schema` and `json_object` ask for structured output (not together with `tools`) |
+| `tools`, `tool_choice`, `parallel_tool_calls` | Function tools the model may propose calls to, on Claude and Codex; see Tool calls |
+| `n`, `user` | Accepted. `n` must be 1 |
+| `max_tokens`, `temperature`, `top_p`, `stop`, `seed`, anything else | **Ignored**, and listed in the `X-Ignored-Params` response header |
+| `functions`, `function_call`, audio, files, images on Codex | 400 with an OpenAI-shaped error |
+
+`usage` is what the CLI reports. `x_cost_usd` is an extra field, present only when the CLI reports a cost.
+
+## Tool calls
+
+Send `tools` as you would to OpenAI and run your own tool loop. The model only proposes calls: the reply has `tool_calls` and `finish_reason: "tool_calls"`, you run them, and you send the results back as `tool` messages. The server never runs a tool, and the CLI's own tools stay off.
+
+- **Claude** gets your tools as real tools, from a small MCP server of the shim's own (`openai_shim/mcp_bridge.py`) that lists them and runs nothing. Words stream as they are written; the calls arrive whole when the model's message ends, and the run is stopped there, before the CLI could try to run them.
+- **Codex** answers in one JSON object under a schema built from the tools (its structured output is OpenAI's strict mode), so the reply arrives whole, and the model writes each call's arguments as JSON text from the parameters in its prompt.
+- Before a call goes out, a number or boolean written as a string is turned back into one, and a call that leaves out a required argument is refused. Nothing else is checked against the tool's schema: validate arguments before you run the tool.
+- A reply that is not valid is a 502 `upstream_invalid_tool_call`, not retried. `tool_choice` `none` offers no tools; `functions` is refused, send `tools`.
+
+## Safety defaults
+
+- **A plain model.** One turn, no project instructions, plugins or MCP servers (but the shim's own tool bridge), nothing saved to the CLI's history, and no permission-bypass flag, ever. Claude runs with its built-in tools off, in one fixed, empty folder; Codex cannot run without tools, see Providers.
+- **Loopback only.** Any other `--host` is refused unless `OPENAI_SHIM_API_KEY` is set; clients then send it as a bearer token, compared in constant time. Without a key, requests need a loopback `Host` header and a JSON content type.
+- **Bounded.** 8 MB body cap, 10 minute timeout, 4 concurrent runs. A disconnect or timeout kills the CLI and everything it started. The CLI gets an environment without credentials, except its own. Prompts and keys are never logged.
+
+## Auth and terms
+
+An API key is the recommended way to run this, and the only way for anything shared or exposed on a network. With no key set, the CLI uses your own plan login, which is for your own local, personal use. Never share or pool a subscription, and do not put one behind an endpoint other people use. OpenAI's docs also recommend API keys for automation, and `~/.codex/auth.json` is a credential: never share or copy it. The terms that apply to you are in Anthropic's [legal and compliance page](https://code.claude.com/docs/en/legal-and-compliance) and OpenAI's; you are responsible for following them. This project is not affiliated with or endorsed by Anthropic or OpenAI.
+
+## Providers
+
+| Provider | Locked down | Streams tokens | Auth |
+|---|---|---|---|
+| `claude` (Claude Code) | No built-in tools, one turn, no plugins, slash commands or MCP servers but the shim's tool bridge | Yes | Your own plan login, local personal use only; `ANTHROPIC_API_KEY` for shared use |
+| `codex` (Codex CLI) | Read-only sandbox, approvals refused, your config and rules ignored, and its apps, plugins, browser, hooks, sub-agents and web search switched off. Codex has no way to remove its shell tool entirely, so the sandbox is the floor, not "no tools" | No: the whole reply arrives as one chunk, so a stream is one delta | Your own plan login (`codex login`), local personal use only; `CODEX_API_KEY` for shared use |
+
+Codex adds roughly 13k tokens of its own instructions to every request, which `usage` counts, and a system prompt is placed at the top of the prompt rather than replacing Codex's. `codex/default` runs the plan's own model. Details: [docs/providers.md](docs/providers.md). Gemini consumer plans are not supported, because Google's terms forbid wrapping the CLI. To add a provider, see the same page.
+
+## Limitations
+
+- Text and images only: audio and file parts are a 400, and so are images on Codex.
+- Stateless: every request is a new run and the client sends the whole conversation. On Claude the conversation goes in one block per message, so each turn reads the turns before it back from the prompt cache.
+- Sampling parameters and `max_tokens` are ignored, so `finish_reason` is `stop`, or `tool_calls` when the model proposes calls.
+- One CLI process per request, so each call pays its start-up time (about 2 s for Claude Code on a laptop).
+- No TLS and no CORS; put a reverse proxy in front if the port is reachable over a network.
+
+Flags and the error table are in [docs/server.md](docs/server.md).
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). MIT licence, see [LICENSE](LICENSE).

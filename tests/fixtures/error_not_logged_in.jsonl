@@ -1,0 +1,2 @@
+{"type": "system", "subtype": "init"}
+{"subtype": "success", "type": "result", "is_error": true, "total_cost_usd": 0, "modelUsage": {}, "api_error_status": null, "result": "Not logged in \u00b7 Please run /login"}

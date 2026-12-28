@@ -1,0 +1,4 @@
+# SYNTHETIC: written by hand to the shape of chat_structured.jsonl (a StructuredOutput run), not a recording. No call: a plain answer.
+{"type":"system","subtype":"init"}
+{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","name":"StructuredOutput","input":{"content":"It is sunny in Paris.","tool_calls":[]}}]}}
+{"subtype":"success","type":"result","total_cost_usd":0.003049,"modelUsage":{"claude-haiku-4-5-20251001":{"inputTokens":2169,"outputTokens":176,"cacheReadInputTokens":0,"cacheCreationInputTokens":0,"costUSD":0.003049}},"is_error":false,"api_error_status":null,"result":"{\"content\":\"It is sunny in Paris.\",\"tool_calls\":[]}","structured_output":{"content":"It is sunny in Paris.","tool_calls":[]}}

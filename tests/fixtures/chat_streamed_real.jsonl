@@ -1,0 +1,16 @@
+{"type": "system", "subtype": "init"}
+{"type": "system", "subtype": "status"}
+{"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "message_start"}}
+{"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "content_block_start"}}
+{"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}}
+{"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "content_block_delta", "delta": {"type": "thinking_delta"}}}
+{"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "content_block_delta", "delta": {"type": "signature_delta"}}}
+{"type": "assistant", "parent_tool_use_id": null, "message": {"content": [{"type": "thinking"}]}}
+{"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "content_block_stop"}}
+{"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "content_block_start"}}
+{"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "OK"}}}
+{"type": "assistant", "parent_tool_use_id": null, "message": {"content": [{"type": "text", "text": "OK"}]}}
+{"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "content_block_stop"}}
+{"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "message_delta", "delta": {}}}
+{"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "message_stop"}}
+{"subtype": "success", "type": "result", "total_cost_usd": 0.001663, "modelUsage": {"claude-haiku-4-5-20251001": {"inputTokens": 1418, "outputTokens": 49, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "costUSD": 0.001663}}, "is_error": false, "api_error_status": null, "result": "OK"}

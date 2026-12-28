@@ -1,0 +1,2 @@
+{"type": "system", "subtype": "init"}
+{"subtype": "success", "type": "result", "is_error": true, "total_cost_usd": 0, "modelUsage": {}, "api_error_status": 404, "result": "There's an issue with the selected model (gpt-4o). It may not exist or you may not have access to it."}

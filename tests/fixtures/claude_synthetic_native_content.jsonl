@@ -1,0 +1,6 @@
+# SYNTHETIC: written by hand to the shape of a recorded run with the tool bridge (claude 2.1.259, haiku, --max-turns 1), not a recording. No call: a plain answer.
+{"type":"system","subtype":"init"}
+{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start"}}
+{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"It is sunny in Paris."}}}
+{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"It is sunny in Paris."}]}}
+{"subtype":"success","type":"result","total_cost_usd":0.003049,"modelUsage":{"claude-haiku-4-5-20251001":{"inputTokens":2169,"outputTokens":176,"cacheReadInputTokens":0,"cacheCreationInputTokens":0,"costUSD":0.003049}},"is_error":false,"api_error_status":null,"result":"It is sunny in Paris."}

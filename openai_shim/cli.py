@@ -1,0 +1,121 @@
+"""The `openai-shim` command: flags become a server config and a router, then the server runs."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import logging
+import math
+import os
+import signal
+import sys
+
+from .config import ConfigError, Settings, build_router, load_toml, with_overrides
+from .proc import SERVER_KEY_ENV as API_KEY_ENV
+from .router import Router
+from .server import DEFAULT_PORT, Server, ServerConfig
+
+LOG = logging.getLogger("openai_shim.cli")
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="openai-shim",
+        description="A local OpenAI-compatible endpoint backed by vendor CLIs in headless mode.")
+    serve = parser.add_subparsers(dest="command", required=True).add_parser(
+        "serve", help="serve the OpenAI-compatible API")
+    serve.set_defaults(func=_cmd_serve)
+    serve.add_argument("--host", default="127.0.0.1",
+                       help=f"address to bind (default 127.0.0.1; anything else needs {API_KEY_ENV})")
+    serve.add_argument("--port", type=int, default=DEFAULT_PORT,
+                       help=f"port to listen on (default {DEFAULT_PORT}; 0 picks a free one)")
+    serve.add_argument("--timeout", type=float, default=ServerConfig.timeout_s, metavar="SECONDS",
+                       help="wall-clock limit for one request (default 600)")
+    serve.add_argument("--max-concurrency", type=int, default=ServerConfig.max_concurrency,
+                       metavar="N", help="runs at once; the rest queue (default 4)")
+    serve.add_argument("--max-body-mb", type=float, default=8, metavar="MB",
+                       help="largest request body accepted (default 8)")
+    serve.add_argument("--config", metavar="FILE", help="a TOML file, see docs/server.md")
+    serve.add_argument("--only", metavar="PROVIDER", help="serve just this provider")
+    serve.add_argument("--default-provider", metavar="PROVIDER",
+                       help="serves model ids that have no provider/ prefix")
+    serve.add_argument("--bin", action="append", default=[], metavar="PROVIDER=PATH",
+                       help="the CLI to run for a provider (default: its name on PATH)")
+    serve.add_argument("--models", action="append", default=[], metavar="PROVIDER=A,B",
+                       help="model ids to list for a provider")
+    serve.add_argument("--effort", action="append", default=[], metavar="PROVIDER=LEVEL",
+                       help="reasoning effort for a provider when a request sends none")
+    serve.add_argument("--pass-env", action="append", default=[], metavar="NAME",
+                       help="pass this environment variable to the CLIs even if its name "
+                            "looks like a credential (repeatable)")
+    serve.add_argument("-v", "--verbose", action="store_true",
+                       help="log each command line, without the prompt")
+    return parser
+
+
+def _banner(server: Server) -> list[str]:
+    cfg = server.config
+    shown = f"[{cfg.host}]" if ":" in cfg.host and not cfg.host.startswith("[") else cfg.host
+    lines = [f"openai-shim serving http://{shown}:{server.port}/v1",
+             "clients must send the bearer key" if cfg.api_key
+             else "no key set: loopback requests only"]
+    for name, provider in server.router.providers.items():
+        tag = " (default)" if name == server.router.default else ""
+        lines.append(f"{name}{tag}: models {', '.join(provider.models())}")
+        if not server.available.get(name):
+            lines.append(f"WARNING: could not run the {name} CLI; requests to {name}/... will "
+                         f"fail until it is installed (--bin {name}=PATH)")
+    return lines
+
+
+async def _serve(config: ServerConfig, router: Router) -> None:
+    server = Server(config, router)
+    await server.start()
+    for line in _banner(server):
+        LOG.info("%s", line)
+    main_task = asyncio.current_task()
+    if os.name == "posix" and main_task is not None:
+        # SIGTERM should stop the children too, which cancelling the main task does.
+        with contextlib.suppress(NotImplementedError, RuntimeError):
+            asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, main_task.cancel)
+    try:
+        await server.serve_forever()
+    finally:
+        await server.close()
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:
+    if not 0 < args.max_body_mb < math.inf:  # also false for nan
+        raise ConfigError("--max-body-mb must be a positive, finite number.")
+    config = ServerConfig(
+        host=args.host, port=args.port,
+        api_key=(os.environ.get(API_KEY_ENV) or "").strip() or None,
+        timeout_s=args.timeout, max_concurrency=args.max_concurrency,
+        max_body_bytes=int(args.max_body_mb * 1024 * 1024))
+    settings = load_toml(args.config) if args.config else Settings()
+    settings = with_overrides(
+        settings, default_provider=args.default_provider, bins=args.bin, models=args.models,
+        efforts=args.effort)
+    router = build_router(settings, only=args.only, pass_env=args.pass_env)
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
+                        format="%(asctime)s %(message)s", datefmt="%H:%M:%S", stream=sys.stderr)
+    try:
+        asyncio.run(_serve(config, router))
+    except asyncio.CancelledError:
+        return 0
+    except OSError as exc:
+        raise ConfigError(
+            f"Could not listen on {config.host}:{config.port}: {exc.strerror or exc}") from exc
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    try:
+        return args.func(args)
+    except ConfigError as exc:
+        print(f"openai-shim: {exc}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 130

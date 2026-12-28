@@ -1,0 +1,16 @@
+# Only the GitHub Actions the workflow pins by tag float; the package has no runtime
+# dependencies, and its dev tools are pinned by range.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "ci"

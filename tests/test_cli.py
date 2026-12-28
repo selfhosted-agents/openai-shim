@@ -1,0 +1,132 @@
+"""The command line: flags become a config and a router, and bad ones are refused early."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+import pytest
+
+from openai_shim import cli as cli_module
+from openai_shim.cli import main
+from openai_shim.server import API_KEY_ENV, Server, ServerConfig
+
+from .kit import make_router
+
+
+@pytest.fixture
+def serving(monkeypatch):
+    """Replace the server loop, and collect what `serve` would have started it with."""
+    started = []
+
+    async def fake_serve(config, router):
+        started.append((config, router))
+
+    monkeypatch.setattr(cli_module, "_serve", fake_serve)
+    monkeypatch.delenv(API_KEY_ENV, raising=False)
+    return started
+
+
+def test_defaults_are_loopback_on_8765_with_every_provider(serving):
+    assert main(["serve"]) == 0
+    (config, router), = serving
+    assert (config.host, config.port, config.api_key) == ("127.0.0.1", 8765, None)
+    assert (config.timeout_s, config.max_concurrency) == (600.0, 4)
+    assert config.max_body_bytes == 8 * 1024 * 1024
+    assert list(router.providers) == ["claude", "codex"] and router.default == "claude"
+
+
+def test_flags_reach_the_config_and_the_providers(serving, tmp_path):
+    cfg = tmp_path / "c.toml"
+    cfg.write_text('[providers.claude]\nmodels = ["from-file"]\neffort = "low"\n')
+    assert main(["serve", "--port", "0", "--timeout", "5", "--max-concurrency", "2",
+                 "--max-body-mb", "1", "--config", str(cfg), "--bin", "claude=/x/claude",
+                 "--effort", "claude=high", "--pass-env", "EXTRA_KEY", "--only", "claude",
+                 "--default-provider", "claude"]) == 0
+    (config, router), = serving
+    assert (config.port, config.timeout_s, config.max_concurrency) == (0, 5, 2)
+    assert config.max_body_bytes == 1024 * 1024
+    claude = router.providers["claude"]
+    assert (claude.bin, claude.effort, list(claude.models())) == ("/x/claude", "high", ["from-file"])
+
+
+def test_only_codex_serves_just_codex_with_its_own_models_and_bin(serving):
+    assert main(["serve", "--only", "codex", "--models", "codex=default,gpt-5.5",
+                 "--bin", "codex=/x/codex", "--effort", "codex=xhigh"]) == 0
+    (_, router), = serving
+    codex = router.providers["codex"]
+    assert list(router.providers) == ["codex"] and router.default == "codex"
+    assert (codex.bin, list(codex.models()), codex.effort) == (
+        "/x/codex", ["default", "gpt-5.5"], "xhigh")
+
+
+def test_the_server_key_comes_from_the_environment_never_a_flag(serving, monkeypatch):
+    monkeypatch.setenv(API_KEY_ENV, "  the-key\n")
+    main(["serve"])
+    assert serving[0][0].api_key == "the-key"
+    monkeypatch.setenv(API_KEY_ENV, "   ")
+    main(["serve"])
+    assert serving[1][0].api_key is None
+    with pytest.raises(SystemExit):
+        main(["serve", "--api-key", "on-the-command-line"])
+
+
+def test_a_non_loopback_host_without_a_key_is_refused_before_listening(serving, capsys):
+    assert main(["serve", "--host", "0.0.0.0", "--port", "0"]) == 2
+    assert API_KEY_ENV in capsys.readouterr().err
+    assert serving == []
+
+
+def test_a_non_loopback_host_with_a_key_is_allowed(serving, monkeypatch):
+    monkeypatch.setenv(API_KEY_ENV, "k")
+    assert main(["serve", "--host", "0.0.0.0"]) == 0 and len(serving) == 1
+
+
+def test_bad_flags_exit_2_with_a_message_and_start_nothing(serving, capsys):
+    for flags in (["--only", "nope"], ["--default-provider", "nope"], ["--bin", "claude"],
+                  ["--config", "/nonexistent/config.toml"], ["--port", "70000"],
+                  ["--timeout", "0"], ["--max-concurrency", "0"]):
+        assert main(["serve", *flags]) == 2, flags
+        assert capsys.readouterr().err.startswith("openai-shim: ")
+    assert serving == []
+
+
+@pytest.mark.parametrize("flags", [
+    ["--timeout", "nan"], ["--timeout", "inf"], ["--timeout=-inf"], ["--timeout=-1"],
+    ["--max-body-mb", "nan"], ["--max-body-mb", "inf"], ["--max-body-mb", "0"],
+])
+def test_a_timeout_or_body_cap_that_is_not_a_finite_positive_number_is_refused(
+        serving, capsys, flags):
+    assert main(["serve", *flags]) == 2
+    assert capsys.readouterr().err.startswith("openai-shim: ")
+    assert serving == []
+
+
+def test_a_port_that_cannot_be_bound_is_a_clear_error(monkeypatch, capsys):
+    async def refuse(config, router):
+        raise OSError(98, "Address already in use")
+
+    monkeypatch.setattr(cli_module, "_serve", refuse)
+    assert main(["serve", "--port", "1"]) == 2
+    assert "Address already in use" in capsys.readouterr().err
+
+
+def test_the_banner_names_the_providers_and_never_prints_the_key():
+    key = "banner-key-0123456789"
+    server = Server(ServerConfig(host="::", api_key=key), make_router("claude"))
+    server.available = {"claude": True}
+    text = "\n".join(cli_module._banner(server))
+    assert key not in text and "http://[::]:8765/v1" in text and "bearer key" in text
+    assert "claude (default): models sonnet, opus, haiku" in text and "WARNING" not in text
+
+    down = Server(ServerConfig(), make_router("claude", bin="/nonexistent/claude"))
+    down.available = {"claude": False}
+    plain = "\n".join(cli_module._banner(down))
+    assert "WARNING" in plain and "--bin claude=PATH" in plain and "loopback" in plain
+
+
+def test_serve_help_runs_as_a_module():
+    out = subprocess.run([sys.executable, "-m", "openai_shim", "serve", "--help"],
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0 and "--only" in out.stdout and "--config" in out.stdout
+

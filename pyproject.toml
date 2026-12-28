@@ -1,0 +1,64 @@
+[project]
+name = "openai-shim"
+dynamic = ["version"]  # read from openai_shim/__init__.py, see [tool.hatch.version]
+description = "A local OpenAI-compatible endpoint backed by vendor CLIs in headless mode."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{name = "The openai-shim contributors"}]
+keywords = ["openai", "openai-compatible", "llm", "proxy", "server", "cli", "claude", "claude-code", "codex"]
+
+# No runtime dependencies, on purpose: the server holds a login to a paid account, and every
+# dependency would be a supply chain attached to that. `openai` is a dev extra only, for the
+# one test that uses the real client against the server.
+dependencies = []
+
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Environment :: Console",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
+  "Typing :: Typed",
+]
+
+[project.scripts]
+openai-shim = "openai_shim.cli:main"
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6", "openai>=1.40"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "openai_shim/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["openai_shim"]
+
+[tool.hatch.build.targets.sdist]
+include = ["openai_shim", "tests", "docs", "README.md", "CHANGELOG.md", "CONTRIBUTING.md", "LICENSE", "SECURITY.md"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["F", "E", "W", "I", "UP", "B", "C4", "SIM"]
+ignore = [
+  "E501",    # line length is the formatter's business, not a merge gate
+  "B008",    # function calls in defaults are deliberate (frozen dataclass factories)
+  "SIM105",  # contextlib.suppress reads worse than try/except pass in the hot loop
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
