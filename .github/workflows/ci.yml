@@ -48,5 +48,5 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
-      - run: uvx ruff check .
+      - run: uvx ruff@0.17.8 check .   # moves only with the pin in pyproject.toml, by a PR
       - run: uv build --wheel
