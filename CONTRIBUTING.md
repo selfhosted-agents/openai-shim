@@ -28,6 +28,20 @@ The tests run against `tests/fixtures/fake_cli.py`, a stand-in CLI that replays 
 2. `uv run pytest` and `uvx ruff check .` pass.
 3. User-visible changes get a line in `CHANGELOG.md`.
 
+## Releasing
+
+A `v*` tag publishes to PyPI from `.github/workflows/release.yml`, through trusted publishing: no token and no secret. Until the maintainer has done this one step, once, the publish job is refused and releases nothing. On pypi.org, under *Your account > Publishing*, add a **pending publisher** (GitHub tab) with:
+
+- PyPI project name: `openai-shim`
+- Owner: `selfhosted-agents`
+- Repository name: `openai-shim`
+- Workflow name: `release.yml`
+- Environment name: `pypi`
+
+A pending publisher does not reserve the name, so tag soon after. Optionally, add required reviewers to the `pypi` environment in the repository's settings, so a tag waits for approval.
+
+To release: set `__version__` in `openai_shim/__init__.py`, give the `CHANGELOG.md` entry its date, merge, then `git tag v<version> && git push origin v<version>`. The run fails, before anything is published, if the tag is not the version that was built. `uv build` shows locally what it would upload.
+
 By contributing you agree that your contribution is licensed under the [MIT licence](LICENSE).
 
 Security issues: see [SECURITY.md](SECURITY.md), not a public issue.

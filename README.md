@@ -7,13 +7,16 @@ A local OpenAI-compatible endpoint backed by vendor CLIs in headless mode, with 
 You need Python 3.11+, Git, and a supported CLI, signed in or with its API key set: [Claude Code](https://code.claude.com) or [Codex](https://github.com/openai/codex).
 
 ```bash
-uv tool install git+https://github.com/selfhosted-agents/openai-shim
-openai-shim serve
+git clone https://github.com/selfhosted-agents/openai-shim
+cd openai-shim
+uv run openai-shim serve
 ```
 
-It is not on PyPI yet, so this installs from the repository; `uv tool upgrade openai-shim` updates it. No uv? `curl -LsSf https://astral.sh/uv/install.sh | sh`. If `openai-shim` is then not found, run `uv tool update-shell` and open a new terminal.
+It listens on `http://127.0.0.1:8765/v1`; `serve --help` lists the options. No uv? `curl -LsSf https://astral.sh/uv/install.sh | sh`.
 
-From a clone: `uv run openai-shim serve`. It listens on `http://127.0.0.1:8765/v1`; `serve --help` lists the options.
+To keep it installed instead, `uv tool install git+https://github.com/selfhosted-agents/openai-shim` (or `pipx install git+https://github.com/selfhosted-agents/openai-shim`), then `openai-shim serve`. `uv tool upgrade openai-shim` updates it. If `openai-shim` is then not found, run `uv tool update-shell` and open a new terminal.
+
+Once it is on PyPI (not yet), `uvx openai-shim serve` will run it with no clone or install.
 
 ## Use it
 
