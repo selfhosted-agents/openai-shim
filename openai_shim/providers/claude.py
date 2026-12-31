@@ -24,6 +24,7 @@ from .base import (
     TextDelta,
     ToolUse,
     Usage,
+    first_key,
     no_key,
     not_found,
     num,
@@ -150,8 +151,7 @@ class ClaudeProvider:
         return env
 
     def _has_key(self) -> bool:
-        env = self._env()
-        return any(env.get(name) for name in KEY_ENV)
+        return first_key(self._env(), KEY_ENV) is not None
 
     def ignored(self, req: Request) -> tuple[str, ...]:
         if req.effort not in (None, "none") and "--effort" not in (self._flags or ()):
@@ -191,6 +191,10 @@ class ClaudeProvider:
 
     async def run(self, req: Request, cwd: str, deadline: float) -> AsyncIterator[Event]:
         if not await self.probe():
+            yield self.unready()
+            return
+        keyed = self._env()  # one snapshot: what is checked here is what the child gets
+        if not self.plan_login and first_key(keyed, KEY_ENV) is None:  # the key went away since probe()
             yield self.unready()
             return
         flags = self._flags or frozenset()
@@ -263,7 +267,7 @@ class ClaudeProvider:
         child = None
         failure: Error | None = None
         try:
-            env = {**self._env(), **CHILD_ENV,
+            env = {**keyed, **CHILD_ENV,
                    **(NO_THINKING if (req.effort or self.effort) == "none" else {})}
             child = await spawn(argv, cwd=workdir, env=env, prompt=stdin, deadline=deadline)
             async with contextlib.aclosing(child.lines(deadline)) as lines:

@@ -19,6 +19,7 @@ from .base import (
     Request,
     TextDelta,
     Usage,
+    first_key,
     no_key,
     not_found,
     num,
@@ -109,36 +110,35 @@ class CodexProvider:
         return self._window
 
     async def probe(self) -> bool:
-        """The CLI runs and has an API key (or, with plan login, is signed in). A yes is kept;
-        a no is asked again next time."""
-        if self._flags is not None and self._signed_in:
-            return True
-        async with self._lock:
-            if self._flags is None:
-                self._flags = await probe_help(self.bin, args=("exec",))
-            if self._flags is not None and not self._signed_in:
-                self._signed_in = await self._login_ok()
-        return self._flags is not None and self._signed_in
+        """The CLI runs and has an API key (or, with plan login, is signed in). The key is read
+        every time; a stored login's yes is kept, and a no is asked again next time."""
+        if self._flags is None:
+            async with self._lock:
+                if self._flags is None:
+                    self._flags = await probe_help(self.bin, args=("exec",))
+        if self._flags is None:
+            return False
+        if first_key(self._env(), _KEY_ENV) is not None:
+            return True  # a key is a login of its own, and exec uses it: no `login status` needed
+        if not self.plan_login:
+            return False  # the stored login is never asked
+        if not self._signed_in:
+            async with self._lock:
+                self._signed_in = self._signed_in or await self._login_ok()
+        return self._signed_in
 
     def _env(self) -> dict[str, str]:
-        """The CLI's environment. Without plan login the key is also given as CODEX_API_KEY, the
-        name `codex exec` reads, so that a stored `codex login` is not what runs."""
+        """The CLI's environment. The first key set is also given as CODEX_API_KEY, the name
+        `codex exec` reads, so the key is what runs and a stored `codex login` is not."""
         env = child_env(self._keep)
-        key = next((env[name] for name in _KEY_ENV if env.get(name)), None)
-        if key and not self.plan_login:
+        key = first_key(env, _KEY_ENV)
+        if key:
             env["CODEX_API_KEY"] = key
         return env
 
     async def _login_ok(self) -> bool:
-        # `codex login status` reads the stored login only. A key in the environment is a
-        # login of its own, and exec uses it, so it is never held up on that check; without
-        # plan login the stored login is not asked at all.
-        env = self._env()
-        if any(env.get(name) for name in _KEY_ENV):
-            return True
-        if not self.plan_login:
-            return False
-        done = await run_quiet([self.bin, "login", "status"], env=env)
+        # `codex login status` reads the stored login only: asked with plan login on, and no key.
+        done = await run_quiet([self.bin, "login", "status"], env=self._env())
         return done is not None and done[0] == 0
 
     def ignored(self, req: Request) -> tuple[str, ...]:
@@ -179,6 +179,10 @@ class CodexProvider:
                         "claude model, or remove the image parts.", "unsupported_content_type",
                         "messages")
             return
+        env = self._env()  # one snapshot: what is checked here is what the child gets
+        if not self.plan_login and first_key(env, _KEY_ENV) is None:  # the key went away since probe()
+            yield self.unready()
+            return
         flags = self._flags or frozenset()
         missing = [f for f in _REQUIRED_FLAGS if f not in flags]
         if missing:
@@ -207,7 +211,7 @@ class CodexProvider:
         child = None
         failure: Error | None = None
         try:
-            child = await spawn(argv, cwd=cwd, env=self._env(), prompt=_stdin(req),
+            child = await spawn(argv, cwd=cwd, env=env, prompt=_stdin(req),
                                 deadline=deadline)
             async with contextlib.aclosing(child.lines(deadline)) as lines:
                 async for line in lines:

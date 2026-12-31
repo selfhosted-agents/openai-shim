@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -182,6 +182,12 @@ def record(line: bytes) -> dict | None:
     except json.JSONDecodeError:
         return None
     return parsed if isinstance(parsed, dict) else None
+
+
+def first_key(env: Mapping[str, str], names: Sequence[str]) -> str | None:
+    """The first of `names` that `env` sets to something besides blanks, trimmed (the CLIs
+    trim a key too and then ignore a blank one), or None."""
+    return next((v for n in names if (v := (env.get(n) or "").strip())), None)
 
 
 def no_key(name: str, key_env: str, vendor: str) -> Error:

@@ -787,14 +787,16 @@ def test_a_key_makes_it_ready_and_the_run_uses_it_as_codex_api_key(fake, tmp_pat
     assert "CODEX_API_KEY" in logged(tmp_path)[0]["env"], "the name `codex exec` reads, so the key runs"
 
 
-def test_with_plan_login_on_the_stored_login_is_asked_and_the_key_is_not_renamed(
+def test_with_plan_login_on_the_stored_login_is_asked_only_when_there_is_no_key(
         fake, tmp_path, monkeypatch):
     fake(FAKE_CLI_LOGIN_EXIT="0")
     prov = CodexProvider(bin=FAKE_CLI, plan_login=True)
     assert asyncio.run(prov.probe()) is True and len(logged(tmp_path, "login_status")) == 1
+    assert asyncio.run(prov.probe()) is True and len(logged(tmp_path, "login_status")) == 1, "a yes is kept"
     monkeypatch.setenv("OPENAI_API_KEY", KEY)
     assert isinstance(drive(prov, tmp_path)[-1], Done)
-    assert "CODEX_API_KEY" not in logged(tmp_path)[0]["env"], "plan login changes nothing for a key"
+    assert len(logged(tmp_path, "login_status")) == 1, "a key is not held up on that check"
+    assert "CODEX_API_KEY" in logged(tmp_path)[0]["env"], "the key wins over the stored login in this mode too"
 
 
 def test_a_key_and_no_plan_login_is_not_held_up_by_a_failing_login_check(fake, tmp_path, monkeypatch):
@@ -807,3 +809,34 @@ def test_plan_login_on_says_both_ways_in_when_there_is_neither(fake, tmp_path):
     fake(FAKE_CLI_LOGIN_EXIT="1")
     message = drive(CodexProvider(bin=FAKE_CLI, plan_login=True), tmp_path)[0].message
     assert "CODEX_API_KEY" in message and "codex login" in message and "terms" in message
+
+
+def test_the_first_key_that_is_not_blank_is_the_one_codex_gets_as_codex_api_key(monkeypatch):
+    for plan_login in (False, True):
+        prov = CodexProvider(bin=FAKE_CLI, plan_login=plan_login)
+        monkeypatch.delenv("CODEX_API_KEY", raising=False)
+        monkeypatch.setenv("OPENAI_API_KEY", f"  {KEY}\n")
+        assert prov._env()["CODEX_API_KEY"] == KEY, "mapped, and trimmed as Codex trims it"
+        monkeypatch.setenv("CODEX_API_KEY", "   ")
+        assert prov._env()["CODEX_API_KEY"] == KEY, "a blank key does not shadow a good one"
+
+
+def test_a_blank_key_is_no_key_and_never_lets_a_stored_login_run(fake, tmp_path, monkeypatch):
+    fake(FAKE_CLI_LOGIN_EXIT="0")
+    for name in ("CODEX_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.setenv(name, " \t")
+    prov = CodexProvider(bin=FAKE_CLI)
+    assert asyncio.run(prov.probe()) is False
+    assert drive(prov, tmp_path)[0].kind == "auth"
+    assert logged(tmp_path, "login_status") == [] and logged(tmp_path) == []
+
+
+def test_a_key_that_goes_away_after_the_probe_is_not_a_reason_to_run_on_the_stored_login(
+        fake, tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_API_KEY", KEY)
+    prov = CodexProvider(bin=FAKE_CLI)
+    assert asyncio.run(prov.probe()) is True
+    monkeypatch.delenv("CODEX_API_KEY")
+    assert asyncio.run(prov.probe()) is False, "the key is read every time, not cached"
+    events = drive(prov, tmp_path)
+    assert len(events) == 1 and events[0].kind == "auth" and logged(tmp_path) == []

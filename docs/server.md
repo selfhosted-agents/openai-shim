@@ -231,5 +231,5 @@ The server's own errors:
   port is reachable over a network, and keep the key set.
 - **Which credential.** The CLI uses the provider's API key. With no key a provider is not
   ready (`false` in `/health`, a 401 `not_authenticated` to a request), unless `--plan-login`
-  lets it use the login it already has. Codex is given the key as `CODEX_API_KEY`, which
-  `codex exec` reads, when plan login is off.
+  lets it use the login it already has. A blank key does not count. Codex is given the key it
+  uses as `CODEX_API_KEY`, which `codex exec` reads, so the key runs and not a stored login.

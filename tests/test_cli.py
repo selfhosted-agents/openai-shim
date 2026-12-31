@@ -218,6 +218,12 @@ def test_an_unrecognised_environment_value_is_refused_not_guessed_at(serving, pl
     assert "OPENAI_SHIM_PLAN_LOGIN" in capsys.readouterr().err and serving == []
 
 
+def test_a_bad_environment_value_is_refused_even_when_the_flag_is_given(serving, plan_env, capsys):
+    plan_env.setenv("OPENAI_SHIM_PLAN_LOGIN", "maybe")
+    assert main(["serve", "--plan-login"]) == 2
+    assert "OPENAI_SHIM_PLAN_LOGIN" in capsys.readouterr().err and serving == []
+
+
 def test_the_config_file_sets_plan_login_and_the_flag_adds_to_it(serving, plan_env, tmp_path):
     cfg = tmp_path / "c.toml"
     cfg.write_text("plan_login = true\n")

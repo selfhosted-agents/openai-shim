@@ -285,10 +285,10 @@ shim. A schema Codex refuses on such a request is a 500 `invalid_tool_schema` (t
 it), not the client's `invalid_json_schema`.
 
 **Probing.** `probe()` reads `codex exec --help`, then looks for a key: `CODEX_API_KEY` or
-`OPENAI_API_KEY` in the environment. Without `--plan-login` that is all: no key is a no, and
-`codex login status` is never run. The key is also given to the child as `CODEX_API_KEY`, the
-name `codex exec` reads, so the key is what runs. With `--plan-login`, no key falls back to
-`codex login status`, and a yes is kept. A Codex whose help lacks a flag the command line needs
+`OPENAI_API_KEY` in the environment (read every time; a blank one does not count). Without
+`--plan-login` that is all: no key is a no, and `codex login status` is never run. The key is
+also given to the child as `CODEX_API_KEY`, the name `codex exec` reads, so the key is what
+runs. With `--plan-login`, no key falls back to `codex login status`, and a yes is kept. A Codex whose help lacks a flag the command line needs
 is refused (503), not approximated. A no is a 401 `not_authenticated` (no key, or with plan
 login not signed in), and a key or login that fails mid-run is a 401 too.
 

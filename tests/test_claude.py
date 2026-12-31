@@ -924,3 +924,20 @@ def test_a_missing_binary_is_still_not_found_and_not_a_key_problem(tmp_path, no_
     events = drive(ClaudeProvider(bin="/nonexistent/path/to/claude"), tmp_path)
     assert events[0].kind == "unavailable" and events[0].code == "cli_not_found"
     assert "ANTHROPIC_API_KEY" in events[0].message
+
+
+def test_a_blank_key_is_no_key(fake, tmp_path, no_keys, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "  \t")
+    prov = ClaudeProvider(bin=FAKE_CLI)
+    assert asyncio.run(prov.probe()) is False
+    assert drive(prov, tmp_path)[0].kind == "auth" and starts(tmp_path) == []
+
+
+def test_a_key_that_goes_away_after_the_probe_stops_the_run_before_the_cli_starts(
+        fake, tmp_path, no_keys, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", API_KEY)
+    prov = ClaudeProvider(bin=FAKE_CLI)
+    assert asyncio.run(prov.probe()) is True
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    events = drive(prov, tmp_path)
+    assert len(events) == 1 and events[0].kind == "auth" and starts(tmp_path) == []

@@ -126,9 +126,10 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         timeout_s=args.timeout, max_concurrency=args.max_concurrency,
         max_body_bytes=int(args.max_body_mb * 1024 * 1024))
     settings = load_toml(args.config) if args.config else Settings()
+    env_plan_login = plan_login_from_env()  # read always, so a bad value is refused even with the flag
     settings = with_overrides(
         settings, default_provider=args.default_provider, bins=args.bin, models=args.models,
-        efforts=args.effort, plan_login=args.plan_login or plan_login_from_env())
+        efforts=args.effort, plan_login=args.plan_login or env_plan_login)
     router = build_router(settings, only=args.only, pass_env=args.pass_env)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(message)s", datefmt="%H:%M:%S", stream=sys.stderr)
