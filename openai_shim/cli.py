@@ -8,6 +8,7 @@ import contextlib
 import logging
 import math
 import os
+import secrets
 import signal
 import sys
 
@@ -30,6 +31,9 @@ def _build_parser() -> argparse.ArgumentParser:
                        help=f"address to bind (default 127.0.0.1; anything else needs {API_KEY_ENV})")
     serve.add_argument("--port", type=int, default=DEFAULT_PORT,
                        help=f"port to listen on (default {DEFAULT_PORT}; 0 picks a free one)")
+    serve.add_argument("--key", choices=["auto"],
+                       help=f"auto: make a random API key, print it once to stderr and require "
+                            f"it (instead of {API_KEY_ENV}); with no flag nothing changes")
     serve.add_argument("--timeout", type=float, default=ServerConfig.timeout_s, metavar="SECONDS",
                        help="wall-clock limit for one request (default 600)")
     serve.add_argument("--max-concurrency", type=int, default=ServerConfig.max_concurrency,
@@ -85,12 +89,26 @@ async def _serve(config: ServerConfig, router: Router) -> None:
         await server.close()
 
 
+def _server_key(choice: str | None) -> tuple[str | None, bool]:
+    """The key clients must send, and whether `--key auto` made it just now.
+
+    It comes from the environment, which keeps one key across restarts, or from `--key auto`,
+    which makes a new one every start. Both at once is refused rather than guessed at.
+    """
+    from_env = (os.environ.get(API_KEY_ENV) or "").strip() or None
+    if choice != "auto":
+        return from_env, False
+    if from_env:
+        raise ConfigError(f"--key auto and {API_KEY_ENV} are both set: use one of them.")
+    return secrets.token_hex(24), True
+
+
 def _cmd_serve(args: argparse.Namespace) -> int:
     if not 0 < args.max_body_mb < math.inf:  # also false for nan
         raise ConfigError("--max-body-mb must be a positive, finite number.")
+    api_key, made = _server_key(args.key)
     config = ServerConfig(
-        host=args.host, port=args.port,
-        api_key=(os.environ.get(API_KEY_ENV) or "").strip() or None,
+        host=args.host, port=args.port, api_key=api_key,
         timeout_s=args.timeout, max_concurrency=args.max_concurrency,
         max_body_bytes=int(args.max_body_mb * 1024 * 1024))
     settings = load_toml(args.config) if args.config else Settings()
@@ -100,6 +118,9 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     router = build_router(settings, only=args.only, pass_env=args.pass_env)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(message)s", datefmt="%H:%M:%S", stream=sys.stderr)
+    if made:  # once, after every flag is accepted; plain stderr, never a log record
+        print(f"openai-shim: API key for this run: {api_key}  (clients send it as their API "
+              f"key; set {API_KEY_ENV} to keep one across restarts)", file=sys.stderr, flush=True)
     try:
         asyncio.run(_serve(config, router))
     except asyncio.CancelledError:

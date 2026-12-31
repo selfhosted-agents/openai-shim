@@ -71,6 +71,49 @@ def test_the_server_key_comes_from_the_environment_never_a_flag(serving, monkeyp
         main(["serve", "--api-key", "on-the-command-line"])
 
 
+def test_key_auto_makes_a_random_key_prints_it_once_and_uses_it(serving, capsys):
+    assert main(["serve", "--key", "auto"]) == 0
+    assert main(["serve", "--key", "auto"]) == 0
+    (first, _), (second, _) = serving
+    assert len(first.api_key) == 48 and first.api_key != second.api_key
+    out, err = capsys.readouterr()
+    lines = err.splitlines()
+    assert out == "" and len(lines) == 2, "one line per start, on stderr"
+    for line, config in zip(lines, (first, second), strict=True):
+        assert line.count(config.api_key) == 1, "the key is shown once"
+        assert line.startswith("openai-shim: ") and API_KEY_ENV in line, "with a hint to keep one"
+
+
+def test_key_auto_lets_a_container_reach_a_non_loopback_bind(serving, capsys):
+    assert main(["serve", "--host", "0.0.0.0", "--key", "auto"]) == 0
+    assert serving[0][0].api_key and "key for this run" in capsys.readouterr().err
+
+
+def test_without_the_flag_nothing_changes_and_no_key_is_printed(serving, capsys, monkeypatch):
+    assert main(["serve"]) == 0
+    assert serving[0][0].api_key is None and capsys.readouterr().err == ""
+    monkeypatch.setenv(API_KEY_ENV, "the-key")
+    assert main(["serve"]) == 0
+    assert serving[1][0].api_key == "the-key" and capsys.readouterr().err == "", (
+        "a key from the environment is never printed")
+
+
+def test_key_auto_with_a_key_in_the_environment_is_refused_and_prints_nothing(
+        serving, capsys, monkeypatch):
+    monkeypatch.setenv(API_KEY_ENV, "the-key")
+    assert main(["serve", "--key", "auto"]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("openai-shim: ") and "the-key" not in err and serving == []
+
+
+def test_key_takes_only_auto_and_a_refused_start_prints_no_key(serving, capsys):
+    with pytest.raises(SystemExit):
+        main(["serve", "--key", "my-own-key"])
+    capsys.readouterr()
+    assert main(["serve", "--key", "auto", "--only", "nope"]) == 2
+    assert "key for this run" not in capsys.readouterr().err and serving == []
+
+
 def test_a_non_loopback_host_without_a_key_is_refused_before_listening(serving, capsys):
     assert main(["serve", "--host", "0.0.0.0", "--port", "0"]) == 2
     assert API_KEY_ENV in capsys.readouterr().err

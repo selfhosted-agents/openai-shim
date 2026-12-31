@@ -371,7 +371,9 @@ class Server:
             return
         raise ApiError(
             403, f"Host {host!r} is not allowed. Without an API key this server only answers "
-                 f"to localhost.", code="host_not_allowed")
+                 f"to localhost. To use another name, such as host.docker.internal, set "
+                 f"{API_KEY_ENV} (or start with --key auto) and send it as the bearer key.",
+            code="host_not_allowed")
 
     def _check_auth(self, request: _Request) -> None:
         key = self.config.api_key

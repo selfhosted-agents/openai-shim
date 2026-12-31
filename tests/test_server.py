@@ -680,6 +680,20 @@ def test_without_a_key_a_foreign_host_header_is_refused(serve):
     assert len(server.calls()) == 2
 
 
+def test_the_host_refusal_names_the_fix_and_the_fix_works_from_a_container(serve):
+    """host.docker.internal is what a container calls the host: without a key it is a 403 that
+    says what to do, and with the key the same request is served."""
+    docker = {"Host": "host.docker.internal:8765"}
+    error = error_of(serve().chat(headers=docker), 403, "host_not_allowed")
+    assert "'host.docker.internal:8765'" in error["message"]
+    assert API_KEY_ENV in error["message"] and "bearer" in error["message"]
+    assert "--key auto" in error["message"]
+
+    server = serve(api_key=KEY)
+    error_of(server.chat(headers=docker), 401, "invalid_api_key")
+    assert server.chat(headers={**docker, **bearer()}).status == 200
+
+
 def test_a_form_post_is_refused_so_a_web_page_cannot_fire_one_blind(serve):
     server = serve()
     error_of(server.request("POST", CHAT, b'{"model":"haiku"}', {"Content-Type": "text/plain"}),

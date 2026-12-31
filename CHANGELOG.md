@@ -30,6 +30,8 @@ First release, under the MIT licence.
   type slips are repaired and a missing required argument is refused before a call goes out.
 - **Health.** `/health` says `"degraded"` (still HTTP 200, so a liveness probe passes) when no
   provider can run, and `/v1/models` lists only the models of providers that can.
+- **Containers.** The 403 `host_not_allowed` names the fix (set `OPENAI_SHIM_API_KEY` and send it
+  as the bearer), and `serve --key auto` makes a key, prints it once to stderr and uses it.
 - **Safety.** Loopback by default; a bearer key from `OPENAI_SHIM_API_KEY` is required for any
   other bind. Credentials are stripped from the CLI's environment except its own login, bodies
   are capped, runs are timed and limited, and the CLI's process group is killed on disconnect

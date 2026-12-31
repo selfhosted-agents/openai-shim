@@ -40,6 +40,19 @@ for model in ("claude/sonnet", "sonnet"):   # the same model, named both ways
 
 `GET /v1/models` lists the prefixed ids of the providers that can run. `GET /health` says which can, with `"status": "degraded"` (still HTTP 200) when none can. If you set `OPENAI_SHIM_API_KEY`, clients send that value as the API key.
 
+## From a container
+
+A container reaches the shim on the host as `host.docker.internal`. With no key the shim answers only to localhost (a 403 `host_not_allowed`), so set one and give the client the same value:
+
+```bash
+export OPENAI_SHIM_API_KEY=$(openssl rand -hex 24)
+openai-shim serve
+```
+
+In the container's client: base URL `http://host.docker.internal:8765/v1`, API key the same `OPENAI_SHIM_API_KEY` value. To try it without exporting one, `openai-shim serve --key auto` makes a key, prints it once to stderr and uses it; it is new at every start.
+
+Docker Desktop reaches a shim bound to `127.0.0.1`. On Linux, run the container with `--add-host=host.docker.internal:host-gateway` and serve beyond loopback with `serve --host 0.0.0.0`, which is allowed because a key is set. There is no TLS, so keep the port off untrusted networks.
+
 ## More than one provider
 
 One port serves every provider. `--only codex` serves just one, and separate ports are separate processes. A config file sets each provider's CLI path, listed models and default effort:
