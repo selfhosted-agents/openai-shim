@@ -28,6 +28,8 @@ First release, under the MIT licence.
   proposes calls. Claude gets the tools as real tools from a stdio MCP server of the shim's own
   that runs nothing, and its words stream; Codex answers under a strict JSON schema. Argument
   type slips are repaired and a missing required argument is refused before a call goes out.
+- **Health.** `/health` says `"degraded"` (still HTTP 200, so a liveness probe passes) when no
+  provider can run, and `/v1/models` lists only the models of providers that can.
 - **Safety.** Loopback by default; a bearer key from `OPENAI_SHIM_API_KEY` is required for any
   other bind. Credentials are stripped from the CLI's environment except its own login, bodies
   are capped, runs are timed and limited, and the CLI's process group is killed on disconnect

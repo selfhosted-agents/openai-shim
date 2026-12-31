@@ -50,11 +50,15 @@ back as `model`. An unknown prefix is a 404 `model_not_found`; an id that starts
 anything but a letter or digit, so could be read as a flag, is a 400.
 
 `GET /health` returns `{"status": "ok", "providers": {"claude": true}}`. A provider is `false`
-when its CLI cannot be run (for Codex, also when it is not signed in). When a key is set,
-`/health` needs it like every other route. The answer is cached for 30 seconds, so a monitor
-that polls it starts each provider's check (`--help`, and for Codex `login status`) at most
-once per window, however often it asks. Installing a CLI needs no restart: a chat request
-looks again, and `/health` catches up within the window.
+when its CLI cannot be run (for Codex, also when it is not signed in). `status` is `"ok"` while
+at least one provider can run and `"degraded"` when none can; both are HTTP 200, since the server
+itself is up, so check the body, not the status code. `GET /v1/models` lists only the ids of
+providers that can run, so it is empty when `/health` says `degraded`, and `GET /v1/models/{id}`
+is a 404 `model_not_found` for a provider that cannot. When a key is set, `/health` needs it like
+every other route. The answer is cached for 30 seconds, so a monitor that polls it starts each
+provider's check (`--help`, and for Codex `login status`) at most once per window, however often
+it asks. Installing a CLI needs no restart: a chat request looks again, and `/health` and
+`/v1/models` catch up within the window.
 
 The request target may be a path (`/v1/models`) or, as a proxy-minded client sends it, an
 absolute URL (`http://host:port/v1/models`); the scheme and authority are ignored and the

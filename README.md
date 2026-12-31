@@ -38,7 +38,7 @@ for model in ("claude/sonnet", "sonnet"):   # the same model, named both ways
     print(reply.choices[0].message.content)  # add stream=True for server-sent events
 ```
 
-`GET /v1/models` lists the prefixed ids, `GET /health` says which providers can run. If you set `OPENAI_SHIM_API_KEY`, clients send that value as the API key.
+`GET /v1/models` lists the prefixed ids of the providers that can run. `GET /health` says which can, with `"status": "degraded"` (still HTTP 200) when none can. If you set `OPENAI_SHIM_API_KEY`, clients send that value as the API key.
 
 ## More than one provider
 
