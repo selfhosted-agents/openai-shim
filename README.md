@@ -53,6 +53,73 @@ In the container's client: base URL `http://host.docker.internal:8765/v1`, API k
 
 Docker Desktop reaches a shim bound to `127.0.0.1`. On Linux, run the container with `--add-host=host.docker.internal:host-gateway` and serve beyond loopback with `serve --host 0.0.0.0`, which is allowed because a key is set. There is no TLS, so keep the port off untrusted networks.
 
+## Run it in the background
+
+`serve` runs in the foreground, like `ollama serve`. To start it at login with its log in a file, write the key to an env file once:
+
+```bash
+mkdir -p ~/.config/openai-shim
+(umask 077; echo "OPENAI_SHIM_API_KEY=$(openssl rand -hex 24)" > ~/.config/openai-shim/env)
+```
+
+Clients send that value as their API key. Both units assume `openai-shim` is installed (`uv tool install` and `pipx` put it in `~/.local/bin`) and the vendor CLI is signed in. If a CLI lives somewhere else, add its folder to `PATH` in the unit.
+
+**macOS (launchd).** The log is `~/Library/Logs/openai-shim.log`.
+
+```bash
+cat > ~/Library/LaunchAgents/local.openai-shim.plist <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>local.openai-shim</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>exec >> "$HOME/Library/Logs/openai-shim.log" 2>&amp;1; set -a; . "$HOME/.config/openai-shim/env"; PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; exec openai-shim serve</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+</dict>
+</plist>
+EOF
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.openai-shim.plist
+```
+
+Follow the log with `tail -f ~/Library/Logs/openai-shim.log`. Stop it with `launchctl bootout gui/$(id -u)/local.openai-shim`; run `bootstrap` again to start it.
+
+**Linux (systemd user unit).** The log is `~/.local/state/openai-shim/serve.log`.
+
+```bash
+mkdir -p ~/.config/systemd/user ~/.local/state/openai-shim
+cat > ~/.config/systemd/user/openai-shim.service <<'EOF'
+[Unit]
+Description=openai-shim, a local OpenAI-compatible endpoint
+
+[Service]
+EnvironmentFile=%h/.config/openai-shim/env
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/openai-shim serve
+StandardError=append:%h/.local/state/openai-shim/serve.log
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+EOF
+systemctl --user daemon-reload
+systemctl --user enable --now openai-shim
+```
+
+Follow the log with `tail -f ~/.local/state/openai-shim/serve.log`. Stop it with `systemctl --user disable --now openai-shim`. To start at boot instead of at login, run `loginctl enable-linger "$USER"`. Neither log is rotated, and each holds one line per request, never a prompt or the key.
+
 ## More than one provider
 
 One port serves every provider. `--only codex` serves just one, and separate ports are separate processes. A config file sets each provider's CLI path, listed models and default effort:
