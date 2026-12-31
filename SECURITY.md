@@ -1,6 +1,6 @@
 # Security
 
-`openai-shim` spawns subprocesses that hold your vendor login, and an endpoint that spends it. Both are worth taking seriously.
+`openai-shim` spawns subprocesses that hold your vendor credential, and an endpoint that spends it. Both are worth taking seriously.
 
 ## Reporting a vulnerability
 
@@ -8,11 +8,11 @@ Report privately, not in a public issue: use GitHub's **Security → Report a vu
 
 ## What the server guarantees
 
-**1. It holds no credential of its own.** The only secret it reads is the optional server key, `OPENAI_SHIM_API_KEY`. The CLIs authenticate from their own login or API key, and the server says nothing about which.
+**1. It holds no credential of its own.** The only secret it reads is the optional server key, `OPENAI_SHIM_API_KEY`. The CLIs authenticate from their API key or, only if you start the server with `--plan-login`, their own sign-in; the server only checks that a key is set, and never prints or logs one.
 
 **2. The server key stays on the server.** Clients send it as `Authorization: Bearer`, it is compared with `hmac.compare_digest`, and it is read from the environment, never a flag, so it is not in the process list. It is stripped from every child's environment whatever else is passed.
 
-**3. Credentials are stripped from the child environment.** A child inherits your environment, and so does whatever the model shells out to. The server removes anything matching `*_TOKEN`, `*_SECRET`, `*_API_KEY`, `*_PASSWORD`, `*_CREDENTIALS`, `*_PRIVATE_KEY`, `*_ACCESS_KEY` before the spawn, except the provider's own login (for Claude: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`; for Codex: `OPENAI_API_KEY`, `CODEX_API_KEY`, `CODEX_HOME`) and names you pass with `--pass-env`.
+**3. Credentials are stripped from the child environment.** A child inherits your environment, and so does whatever the model shells out to. The server removes anything matching `*_TOKEN`, `*_SECRET`, `*_API_KEY`, `*_PASSWORD`, `*_CREDENTIALS`, `*_PRIVATE_KEY`, `*_ACCESS_KEY` before the spawn, except the provider's own credential (for Claude: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, and with `--plan-login` also `CLAUDE_CODE_OAUTH_TOKEN`, which is otherwise dropped even if `--pass-env` names it; for Codex: `OPENAI_API_KEY`, `CODEX_API_KEY`, `CODEX_HOME`) and names you pass with `--pass-env`.
 
 **4. Loopback only.** `--host` other than 127.0.0.1, `::1` or `localhost` is refused unless a key is set. Without a key a request must carry a loopback `Host` header (so a web page that rebinds its DNS name to 127.0.0.1 is refused) and `Content-Type: application/json` (so a cross-origin form post cannot fire a request blind). There is no CORS.
 
@@ -25,7 +25,7 @@ Report privately, not in a public issue: use GitHub's **Security → Report a vu
 ## What it does not guarantee
 
 - **No TLS.** If the port is reachable over a network, put a TLS-terminating proxy in front and keep the key set.
-- **A server key grants the same access as the login behind it.** Treat it like one, and do not share a subscription login through it.
+- **A server key grants the same access as the API key or login behind it.** Treat it like one, and do not share a subscription login through it.
 - **The CLI itself is not sandboxed.** The server confines what it is asked to do, not the process that holds the credential.
 
 ## Secrets in this repository

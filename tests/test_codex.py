@@ -290,7 +290,8 @@ def test_json_object_adds_the_hint_to_the_system_text():
 # --------------------------------------------------------------- through the fake CLI
 
 def provider(**settings) -> CodexProvider:
-    return CodexProvider(bin=FAKE_CLI, **settings)
+    # Plan login on: the stored login is what these tests vary. The default is tested further down.
+    return CodexProvider(bin=FAKE_CLI, **{"plan_login": True, **settings})
 
 
 def drive(prov, tmp_path, **fields):
@@ -533,7 +534,7 @@ def test_a_missing_binary_is_not_found_and_not_an_auth_error(tmp_path):
     prov = CodexProvider(bin="/nonexistent/path/to/codex")
     events = drive(prov, tmp_path)
     assert events[0].kind == "unavailable" and events[0].code == "cli_not_found"
-    assert "codex login" in events[0].message
+    assert "CODEX_API_KEY" in events[0].message
 
 
 @pytest.mark.parametrize("flag", ["--ignore-user-config", "--ignore-rules", "--sandbox",
@@ -704,11 +705,12 @@ def test_a_model_the_plan_does_not_have_is_a_404_model_not_found(serve, tmp_path
     assert resp.status == 404 and error["code"] == "model_not_found" and error["param"] == "model"
 
 
-def test_not_signed_in_is_a_503_before_codex_is_run_and_health_says_so(serve, monkeypatch):
+def test_not_signed_in_is_a_401_before_codex_is_run_and_health_says_so(serve, monkeypatch):
     for name in ("OPENAI_API_KEY", "CODEX_API_KEY"):
         monkeypatch.delenv(name, raising=False)  # a key would skip the login check
     server = serve("codex_stream.jsonl", name="codex", env={"FAKE_CLI_LOGIN_EXIT": "1"})
-    assert server.chat(**CHAT).status == 503
+    resp = server.chat(**CHAT)
+    assert resp.status == 401 and resp.json()["error"]["code"] == "not_authenticated"
     assert server.calls() == []
     assert server.request("GET", "/health").json()["providers"] == {"codex": False}
 
@@ -754,3 +756,54 @@ def test_every_flag_and_feature_we_use_exists_in_the_installed_codex(fake, tmp_p
                         r"\s+true\s*$", after.stdout, re.M))
     assert after.returncode == 0 and not on & set(DISABLED_FEATURES), sorted(
         on & set(DISABLED_FEATURES))
+
+
+# ------------------------------------------- plan login is off unless it is asked for
+
+KEY = "codex-test-key-0000"  # fake
+
+
+def test_by_default_plan_login_is_off_and_a_stored_login_does_not_count(fake, tmp_path):
+    fake(FAKE_CLI_LOGIN_EXIT="0")  # `codex login status` would say signed in
+    prov = CodexProvider(bin=FAKE_CLI)
+    assert prov.plan_login is False
+    assert asyncio.run(prov.probe()) is False
+    assert logged(tmp_path, "login_status") == [], "the stored login is never consulted"
+    events = drive(prov, tmp_path)
+    assert len(events) == 1 and events[0].kind == "auth"
+    for words in ("No API key for codex", "CODEX_API_KEY", "OpenAI's terms", "--plan-login"):
+        assert words in events[0].message
+    assert logged(tmp_path) == [], "the CLI was never run"
+
+
+@pytest.mark.parametrize("name", ["CODEX_API_KEY", "OPENAI_API_KEY"])
+def test_a_key_makes_it_ready_and_the_run_uses_it_as_codex_api_key(fake, tmp_path, monkeypatch, name):
+    fake(FAKE_CLI_LOGIN_EXIT="1")
+    monkeypatch.setenv(name, KEY)
+    prov = CodexProvider(bin=FAKE_CLI)
+    assert asyncio.run(prov.probe()) is True
+    assert isinstance(drive(prov, tmp_path)[-1], Done)
+    assert logged(tmp_path, "login_status") == []
+    assert "CODEX_API_KEY" in logged(tmp_path)[0]["env"], "the name `codex exec` reads, so the key runs"
+
+
+def test_with_plan_login_on_the_stored_login_is_asked_and_the_key_is_not_renamed(
+        fake, tmp_path, monkeypatch):
+    fake(FAKE_CLI_LOGIN_EXIT="0")
+    prov = CodexProvider(bin=FAKE_CLI, plan_login=True)
+    assert asyncio.run(prov.probe()) is True and len(logged(tmp_path, "login_status")) == 1
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    assert isinstance(drive(prov, tmp_path)[-1], Done)
+    assert "CODEX_API_KEY" not in logged(tmp_path)[0]["env"], "plan login changes nothing for a key"
+
+
+def test_a_key_and_no_plan_login_is_not_held_up_by_a_failing_login_check(fake, tmp_path, monkeypatch):
+    fake(FAKE_CLI_LOGIN_EXIT="1")
+    monkeypatch.setenv("CODEX_API_KEY", KEY)
+    assert asyncio.run(CodexProvider(bin=FAKE_CLI).probe()) is True
+
+
+def test_plan_login_on_says_both_ways_in_when_there_is_neither(fake, tmp_path):
+    fake(FAKE_CLI_LOGIN_EXIT="1")
+    message = drive(CodexProvider(bin=FAKE_CLI, plan_login=True), tmp_path)[0].message
+    assert "CODEX_API_KEY" in message and "codex login" in message and "terms" in message

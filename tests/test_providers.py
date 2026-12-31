@@ -48,7 +48,9 @@ BYPASS_WORDS = re.compile(r"danger|bypass|yolo|skip-perm|full-auto|sandbox_mode"
 
 
 def make(name, **settings):
-    return providers.load(name)(bin=settings.pop("bin", FAKE_CLI), **settings)
+    # Plan login on: the fake CLI has no API key to find. The default is tested in test_claude/test_codex.
+    return providers.load(name)(
+        bin=settings.pop("bin", FAKE_CLI), plan_login=settings.pop("plan_login", True), **settings)
 
 
 def request(**fields) -> Request:

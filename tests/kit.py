@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from openai_shim.config import ProviderSettings, Settings, build_router
+from openai_shim.providers.base import Error
 from openai_shim.server import Server, ServerConfig
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -83,6 +84,9 @@ class ScriptedProvider:
 
     async def probe(self) -> bool:
         return self.up
+
+    def unready(self):
+        return Error("unavailable", f"The {self.name} CLI could not be run.", "cli_not_found")
 
     def ignored(self, req):
         return self._ignored
@@ -155,10 +159,14 @@ def strict_violations(schema: object) -> list[str]:
     return found
 
 
-def make_router(name: str = "claude", pass_env=(), **provider_settings):
-    """A router serving provider `name`, run through the fake CLI."""
+def make_router(name: str = "claude", pass_env=(), plan_login: bool = True, **provider_settings):
+    """A router serving provider `name`, run through the fake CLI.
+
+    Plan login is on, since the fake CLI has no API key to find; pass `plan_login=False` to test
+    the default, where a provider runs only on a key in the environment.
+    """
     settings = Settings(providers={
-        name: ProviderSettings(**{"bin": FAKE_CLI, **provider_settings})})
+        name: ProviderSettings(**{"bin": FAKE_CLI, **provider_settings})}, plan_login=plan_login)
     return build_router(settings, only=name, pass_env=pass_env)
 
 

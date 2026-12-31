@@ -80,7 +80,7 @@ class ServerConfig:
         if not is_loopback(self.host) and not self.api_key:
             raise ConfigError(
                 f"Refusing to listen on {self.host!r} without a key. Anything that can "
-                f"reach this port would spend your plan. Set {API_KEY_ENV} to a long "
+                f"reach this port would use your provider account. Set {API_KEY_ENV} to a long "
                 f"random string, or use --host 127.0.0.1.")
         if not 0 <= self.port <= 65535:
             raise ConfigError(f"--port must be between 0 and 65535, got {self.port}.")
@@ -481,10 +481,7 @@ class Server:
         chat = parse_chat_request(await self._read_json(request, reader, writer))
         provider, local = self.router.resolve(chat.model)
         if not await provider.probe():
-            raise ApiError(
-                503, f"The {provider.name} CLI could not be run. Install it and sign in, or "
-                     f"point the server at it with --bin {provider.name}=PATH.",
-                type="server_error", code="cli_not_found")
+            raise api_error(provider.unready())
         if chat.tools is not None and not provider.supports_tools:
             raise ApiError(
                 400, f"Tool calls are not supported by {provider.name} yet. Use a model from a "

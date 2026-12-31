@@ -2,11 +2,14 @@
 
 A local OpenAI-compatible endpoint backed by vendor CLIs in headless mode, with no runtime dependencies.
 
+**An experiment, for learning and personal use.** openai-shim is not affiliated with or endorsed by Anthropic or OpenAI. Run it with an API key. Using a subscription plan's sign-in instead is governed by that provider's terms, which change: the shim refuses it unless you start it with `--plan-login`, after you have read them. See [Auth and terms](#auth-and-terms).
+
 ## Run it
 
-You need Python 3.11+, Git, and a supported CLI, signed in or with its API key set: [Claude Code](https://code.claude.com) or [Codex](https://github.com/openai/codex).
+You need Python 3.11+, Git, and a supported CLI and its API key: [Claude Code](https://code.claude.com) or [Codex](https://github.com/openai/codex).
 
 ```bash
+export ANTHROPIC_API_KEY=...   # or CODEX_API_KEY for Codex
 git clone https://github.com/selfhosted-agents/openai-shim
 cd openai-shim
 uv run openai-shim serve
@@ -65,7 +68,7 @@ mkdir -p ~/.config/openai-shim
 (umask 077; echo "OPENAI_SHIM_API_KEY=$(openssl rand -hex 24)" > ~/.config/openai-shim/env)
 ```
 
-Clients send that value as their API key. Both units assume `openai-shim` is installed (`uv tool install` and `pipx` put it in `~/.local/bin`) and the vendor CLI is signed in. If a CLI lives somewhere else, add its folder to `PATH` in the unit.
+Clients send that value as their API key. Put the provider's key (`ANTHROPIC_API_KEY` or `CODEX_API_KEY`) in the same file. Both units assume `openai-shim` is installed (`uv tool install` and `pipx` put it in `~/.local/bin`) and the vendor CLI is installed. If a CLI lives somewhere else, add its folder to `PATH` in the unit.
 
 **macOS (launchd).** The log is `~/Library/Logs/openai-shim.log`.
 
@@ -167,20 +170,29 @@ Send `tools` as you would to OpenAI and run your own tool loop. The model only p
 
 - **A plain model.** One turn, no project instructions, plugins or MCP servers (but the shim's own tool bridge), nothing saved to the CLI's history, and no permission-bypass flag, ever. Claude runs with its built-in tools off, in one fixed, empty folder; Codex cannot run without tools, see Providers.
 - **Loopback only.** Any other `--host` is refused unless `OPENAI_SHIM_API_KEY` is set; clients then send it as a bearer token, compared in constant time. Without a key, requests need a loopback `Host` header and a JSON content type.
-- **Bounded.** 8 MB body cap, 10 minute timeout, 4 concurrent runs. A disconnect or timeout kills the CLI and everything it started. The CLI gets an environment without credentials, except its own. Prompts and keys are never logged.
+- **Bounded.** 8 MB body cap, 10 minute timeout, 4 concurrent runs. A disconnect or timeout kills the CLI and everything it started. The CLI gets an environment without credentials, except its provider's API key (and, with `--plan-login`, its sign-in token). Prompts and keys are never logged.
 
 ## Auth and terms
 
-An API key is the recommended way to run this, and the only way for anything shared or exposed on a network. With no key set, the CLI uses your own plan login, which is for your own local, personal use. Never share or pool a subscription, and do not put one behind an endpoint other people use. OpenAI's docs also recommend API keys for automation, and `~/.codex/auth.json` is a credential: never share or copy it. The terms that apply to you are in Anthropic's [legal and compliance page](https://code.claude.com/docs/en/legal-and-compliance) and OpenAI's; you are responsible for following them. This project is not affiliated with or endorsed by Anthropic or OpenAI.
+Use an API key: `ANTHROPIC_API_KEY` for Claude, `CODEX_API_KEY` (or `OPENAI_API_KEY`) for Codex. Both providers recommend keys for programs and automation, and a key is the only option for anything shared or reachable over a network.
+
+A subscription plan's sign-in is off by default. `serve --plan-login` (or `OPENAI_SHIM_PLAN_LOGIN=1`) lets a provider with no key fall back to its CLI's own sign-in. Turn it on only if that provider's current terms allow your use:
+
+| Provider | Its terms, as last checked (2026-12-31) | Read |
+|---|---|---|
+| Anthropic | A plan's sign-in is for ordinary use of Claude Code and Anthropic's own apps. Products built on Claude should use API keys, and requests may not be routed through a plan on behalf of other users. | [Legal and compliance](https://code.claude.com/docs/en/legal-and-compliance) |
+| OpenAI | API keys are the recommended default for automation. Keep `~/.codex/auth.json` private: it is a credential. | [Codex authentication](https://developers.openai.com/codex/auth) |
+
+These summaries go stale and are not legal advice: the linked pages are what count, and you are responsible for following them. Never share or pool a subscription, and never put a plan's sign-in behind an endpoint other people use. Google's consumer Gemini plans are not supported, because its terms forbid wrapping the CLI.
 
 ## Providers
 
 | Provider | Locked down | Streams tokens | Auth |
 |---|---|---|---|
-| `claude` (Claude Code) | No built-in tools, one turn, no plugins, slash commands or MCP servers but the shim's tool bridge | Yes | Your own plan login, local personal use only; `ANTHROPIC_API_KEY` for shared use |
-| `codex` (Codex CLI) | Read-only sandbox, approvals refused, your config and rules ignored, and its apps, plugins, browser, hooks, sub-agents and web search switched off. Codex has no way to remove its shell tool entirely, so the sandbox is the floor, not "no tools" | No: the whole reply arrives as one chunk, so a stream is one delta | Your own plan login (`codex login`), local personal use only; `CODEX_API_KEY` for shared use |
+| `claude` (Claude Code) | No built-in tools, one turn, no plugins, slash commands or MCP servers but the shim's tool bridge | Yes | `ANTHROPIC_API_KEY`; your plan's sign-in only with `--plan-login`, for local personal use |
+| `codex` (Codex CLI) | Read-only sandbox, approvals refused, your config and rules ignored, and its apps, plugins, browser, hooks, sub-agents and web search switched off. Codex has no way to remove its shell tool entirely, so the sandbox is the floor, not "no tools" | No: the whole reply arrives as one chunk, so a stream is one delta | `CODEX_API_KEY`; your plan's sign-in (`codex login`) only with `--plan-login`, for local personal use |
 
-Codex adds roughly 13k tokens of its own instructions to every request, which `usage` counts, and a system prompt is placed at the top of the prompt rather than replacing Codex's. `codex/default` runs the plan's own model. Details: [docs/providers.md](docs/providers.md). Gemini consumer plans are not supported, because Google's terms forbid wrapping the CLI. To add a provider, see the same page.
+Codex adds roughly 13k tokens of its own instructions to every request, which `usage` counts, and a system prompt is placed at the top of the prompt rather than replacing Codex's. `codex/default` runs Codex's own default model. Details: [docs/providers.md](docs/providers.md). To add a provider, see the same page.
 
 ## Limitations
 

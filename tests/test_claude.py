@@ -239,7 +239,8 @@ def test_a_throttle_blocks_but_a_warning_does_not():
 # --------------------------------------------------------------- through the fake CLI
 
 def provider(**settings) -> ClaudeProvider:
-    return ClaudeProvider(bin=FAKE_CLI, **settings)
+    # Plan login on: the fake CLI has no API key to find. The default is tested at the end of this file.
+    return ClaudeProvider(bin=FAKE_CLI, **{"plan_login": True, **settings})
 
 
 def drive(prov, tmp_path, **fields):
@@ -850,3 +851,76 @@ def test_the_working_directory_in_a_calls_arguments_is_the_clients_own():
     s = tooled(hidden=_HIDDEN)
     s.feed(_call(PREFIX + "get_weather", {"city": "Rome", "notes": [f"cd {_TMP} && ls", f"/private{_TMP}/x"]}))
     assert s.calls == [ToolUse("get_weather", {"city": "Rome", "notes": ["cd . && ls", "./x"]})]
+
+
+# ------------------------------------------- plan login is off unless it is asked for
+
+PLAN_TOKEN = "sk-ant-oat-test-0000"  # fake: a plan's token, which is never an API key
+API_KEY = "sk-ant-test-0000"  # fake
+
+
+@pytest.fixture
+def no_keys(monkeypatch):
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_by_default_plan_login_is_off_and_a_provider_with_no_key_is_not_ready(fake, tmp_path, no_keys):
+    prov = ClaudeProvider(bin=FAKE_CLI)
+    assert prov.plan_login is False
+    assert asyncio.run(prov.probe()) is False
+    events = drive(prov, tmp_path)
+    assert len(events) == 1 and events[0].kind == "auth"
+    for words in ("No API key for claude", "ANTHROPIC_API_KEY", "Anthropic's terms", "--plan-login"):
+        assert words in events[0].message
+    assert starts(tmp_path) == [], "the CLI was never run"
+
+
+@pytest.mark.parametrize("name", ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"])
+def test_a_key_in_the_environment_makes_it_ready_and_reaches_the_cli(fake, tmp_path, no_keys,
+                                                                   monkeypatch, name):
+    monkeypatch.setenv(name, API_KEY)
+    prov = ClaudeProvider(bin=FAKE_CLI)
+    assert asyncio.run(prov.probe()) is True
+    assert isinstance(drive(prov, tmp_path)[-1], Done)
+    assert name in starts(tmp_path)[0]["env"]
+
+
+def test_an_empty_key_is_no_key(fake, no_keys, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "")
+    assert asyncio.run(ClaudeProvider(bin=FAKE_CLI).probe()) is False
+
+
+def test_a_plan_token_is_not_a_key_and_is_dropped_unless_plan_login_is_on(
+        fake, tmp_path, no_keys, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", PLAN_TOKEN)
+    off = ClaudeProvider(bin=FAKE_CLI, pass_env=["CLAUDE_CODE_OAUTH_TOKEN"])
+    assert asyncio.run(off.probe()) is False, "a plan's token is not an API key"
+    message = drive(off, tmp_path)[0].message
+    assert PLAN_TOKEN not in message and starts(tmp_path) == []
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", API_KEY)
+    assert isinstance(drive(off, tmp_path)[-1], Done)
+    env = starts(tmp_path)[0]["env"]
+    assert "ANTHROPIC_API_KEY" in env and "CLAUDE_CODE_OAUTH_TOKEN" not in env, (
+        "dropped from the child even though --pass-env names it")
+
+    on = ClaudeProvider(bin=FAKE_CLI, plan_login=True)
+    assert isinstance(drive(on, tmp_path)[-1], Done)
+    assert {"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"} <= set(starts(tmp_path)[1]["env"]), (
+        "with plan login on, nothing changes: the token and the key both pass")
+
+
+def test_with_plan_login_on_a_provider_with_no_key_is_ready(fake, tmp_path, no_keys, monkeypatch):
+    prov = ClaudeProvider(bin=FAKE_CLI, plan_login=True)
+    assert asyncio.run(prov.probe()) is True
+    assert isinstance(drive(prov, tmp_path)[-1], Done)
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", PLAN_TOKEN)
+    assert isinstance(drive(prov, tmp_path)[-1], Done)
+    assert "CLAUDE_CODE_OAUTH_TOKEN" in starts(tmp_path)[1]["env"]
+
+
+def test_a_missing_binary_is_still_not_found_and_not_a_key_problem(tmp_path, no_keys):
+    events = drive(ClaudeProvider(bin="/nonexistent/path/to/claude"), tmp_path)
+    assert events[0].kind == "unavailable" and events[0].code == "cli_not_found"
+    assert "ANTHROPIC_API_KEY" in events[0].message

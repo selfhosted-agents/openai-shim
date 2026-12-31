@@ -11,6 +11,7 @@ from openai_shim.config import (
     Settings,
     build_router,
     load_toml,
+    plan_login_from_env,
     with_overrides,
 )
 
@@ -108,3 +109,47 @@ def test_a_provider_that_rejects_its_settings_is_a_config_error():
     with pytest.raises(ConfigError) as exc:
         build_router(Settings(providers={"claude": ProviderSettings(effort="ludicrous")}))
     assert "claude" in str(exc.value)
+
+
+# ------------------------------------------------------------------------------- plan login
+
+def test_plan_login_is_off_unless_the_file_turns_it_on(tmp_path):
+    assert Settings().plan_login is False
+    assert load_toml(toml(tmp_path, 'default_provider = "claude"\n')).plan_login is False
+    assert load_toml(toml(tmp_path, "plan_login = true\n")).plan_login is True
+    assert load_toml(toml(tmp_path, "plan_login = false\n")).plan_login is False
+
+
+def test_plan_login_in_the_file_must_be_true_or_false(tmp_path):
+    for text in ("plan_login = 1", "plan_login = 'yes'", "plan_login = 'true'"):
+        with pytest.raises(ConfigError) as exc:
+            load_toml(toml(tmp_path, text))
+        assert "plan_login" in str(exc.value), text
+
+
+def test_the_flag_turns_plan_login_on_and_leaves_the_files_choice_when_not_given():
+    assert with_overrides(Settings(), plan_login=True).plan_login is True
+    assert with_overrides(Settings()).plan_login is False
+    assert with_overrides(Settings(plan_login=True)).plan_login is True
+    assert with_overrides(Settings(plan_login=True), bins=["claude=/x"]).plan_login is True
+
+
+def test_plan_login_reaches_every_provider():
+    for on in (False, True):
+        router = build_router(Settings(plan_login=on))
+        assert {p.plan_login for p in router.providers.values()} == {on}
+        assert len(router.providers) == len(providers.names())
+
+
+def test_the_environment_variable_takes_1_true_or_yes(monkeypatch):
+    monkeypatch.delenv("OPENAI_SHIM_PLAN_LOGIN", raising=False)
+    assert plan_login_from_env() is False
+    for value in ("1", "true", "True", "YES", " yes "):
+        monkeypatch.setenv("OPENAI_SHIM_PLAN_LOGIN", value)
+        assert plan_login_from_env() is True, value
+    for value in ("", "0", "false", "no"):
+        monkeypatch.setenv("OPENAI_SHIM_PLAN_LOGIN", value)
+        assert plan_login_from_env() is False, value
+    monkeypatch.setenv("OPENAI_SHIM_PLAN_LOGIN", "maybe")
+    with pytest.raises(ConfigError):
+        plan_login_from_env()

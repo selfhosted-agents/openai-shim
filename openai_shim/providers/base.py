@@ -116,7 +116,12 @@ class Provider(Protocol):
         ...
 
     async def probe(self) -> bool:
-        """Whether the CLI can be run. Cheap once it has answered yes; retried after no."""
+        """Whether the CLI can be run, with a credential it may use: an API key, or with `plan_login`
+        the CLI's own sign-in. Cheap once it has answered yes; retried after no."""
+        ...
+
+    def unready(self) -> Error:
+        """The error a request gets while `probe()` says no: no CLI to run, or no API key."""
         ...
 
     def ignored(self, req: Request) -> tuple[str, ...]:
@@ -177,6 +182,13 @@ def record(line: bytes) -> dict | None:
     except json.JSONDecodeError:
         return None
     return parsed if isinstance(parsed, dict) else None
+
+
+def no_key(name: str, key_env: str, vendor: str) -> Error:
+    """The error for a provider that has no API key while plan sign-in is off (the default)."""
+    return Error(
+        "auth", f"No API key for {name}: set {key_env} (recommended). To use your own plan's "
+        f"sign-in instead, check {vendor}'s terms first, then start with --plan-login.")
 
 
 def not_found(name: str, bin: str, install: str) -> Error:

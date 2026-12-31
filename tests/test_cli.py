@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import subprocess
 import sys
 
@@ -11,7 +12,7 @@ from openai_shim import cli as cli_module
 from openai_shim.cli import main
 from openai_shim.server import API_KEY_ENV, Server, ServerConfig
 
-from .kit import make_router
+from .kit import fake_env, make_router
 
 
 @pytest.fixture
@@ -19,7 +20,7 @@ def serving(monkeypatch):
     """Replace the server loop, and collect what `serve` would have started it with."""
     started = []
 
-    async def fake_serve(config, router):
+    async def fake_serve(config, router, plan_login=False):
         started.append((config, router))
 
     monkeypatch.setattr(cli_module, "_serve", fake_serve)
@@ -146,7 +147,7 @@ def test_a_timeout_or_body_cap_that_is_not_a_finite_positive_number_is_refused(
 
 
 def test_a_port_that_cannot_be_bound_is_a_clear_error(monkeypatch, capsys):
-    async def refuse(config, router):
+    async def refuse(config, router, plan_login=False):
         raise OSError(98, "Address already in use")
 
     monkeypatch.setattr(cli_module, "_serve", refuse)
@@ -173,3 +174,99 @@ def test_serve_help_runs_as_a_module():
                          capture_output=True, text=True, timeout=60)
     assert out.returncode == 0 and "--only" in out.stdout and "--config" in out.stdout
 
+
+
+# -------------------------------------------------- plan login: off unless asked for, in three ways
+
+@pytest.fixture
+def plan_env(monkeypatch):
+    monkeypatch.delenv("OPENAI_SHIM_PLAN_LOGIN", raising=False)
+    return monkeypatch
+
+
+def plan_login_of(serving) -> set[bool]:
+    return {p.plan_login for p in serving[-1][1].providers.values()}
+
+
+def test_plan_login_is_off_by_default(serving, plan_env):
+    assert main(["serve"]) == 0
+    assert plan_login_of(serving) == {False}
+
+
+def test_the_flag_turns_plan_login_on_for_every_provider(serving, plan_env):
+    assert main(["serve", "--plan-login"]) == 0
+    assert plan_login_of(serving) == {True} and len(serving[-1][1].providers) == 2
+
+
+@pytest.mark.parametrize("value", ["1", "true", "TRUE", "yes", " Yes "])
+def test_the_environment_turns_plan_login_on(serving, plan_env, value):
+    plan_env.setenv("OPENAI_SHIM_PLAN_LOGIN", value)
+    assert main(["serve"]) == 0
+    assert plan_login_of(serving) == {True}
+
+
+@pytest.mark.parametrize("value", ["", "0", "false", "no"])
+def test_the_environment_can_say_off(serving, plan_env, value):
+    plan_env.setenv("OPENAI_SHIM_PLAN_LOGIN", value)
+    assert main(["serve"]) == 0
+    assert plan_login_of(serving) == {False}
+
+
+def test_an_unrecognised_environment_value_is_refused_not_guessed_at(serving, plan_env, capsys):
+    plan_env.setenv("OPENAI_SHIM_PLAN_LOGIN", "on")
+    assert main(["serve"]) == 2
+    assert "OPENAI_SHIM_PLAN_LOGIN" in capsys.readouterr().err and serving == []
+
+
+def test_the_config_file_sets_plan_login_and_the_flag_adds_to_it(serving, plan_env, tmp_path):
+    cfg = tmp_path / "c.toml"
+    cfg.write_text("plan_login = true\n")
+    assert main(["serve", "--config", str(cfg)]) == 0
+    assert plan_login_of(serving) == {True}
+    cfg.write_text("plan_login = false\n")
+    assert main(["serve", "--config", str(cfg)]) == 0
+    assert plan_login_of(serving) == {False}
+    assert main(["serve", "--config", str(cfg), "--plan-login"]) == 0
+    assert plan_login_of(serving) == {True}
+
+
+def test_the_serve_loop_is_told_whether_plan_login_is_on(monkeypatch, plan_env):
+    told = []
+
+    async def record(config, router, plan_login=False):
+        told.append(plan_login)
+
+    monkeypatch.setattr(cli_module, "_serve", record)
+    monkeypatch.delenv(API_KEY_ENV, raising=False)
+    main(["serve"])
+    main(["serve", "--plan-login"])
+    assert told == [False, True]
+
+
+def test_the_banner_says_whether_plan_login_is_off_or_on_in_one_line_each():
+    server = Server(ServerConfig(), make_router("claude"))
+    server.available = {"claude": True}
+    off = [line for line in cli_module._banner(server) if line.startswith("plan login")]
+    on = [line for line in cli_module._banner(server, plan_login=True) if line.startswith("plan login")]
+    assert off == ["plan login: off — providers run only on their API keys"]
+    assert on == ["plan login: on — a provider with no API key uses your CLI's own sign-in; "
+                  "your provider's terms apply"]
+
+
+def test_the_banner_warning_for_a_provider_with_no_key_names_the_key_not_the_binary(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    fake_env(monkeypatch, "claude")
+    router = make_router("claude", plan_login=False)
+    assert asyncio.run(router.providers["claude"].probe()) is False
+    server = Server(ServerConfig(), router)
+    server.available = {"claude": False}
+    warning = [line for line in cli_module._banner(server) if line.startswith("WARNING")]
+    assert len(warning) == 1 and "ANTHROPIC_API_KEY" in warning[0] and "--plan-login" in warning[0]
+    assert "--bin" not in warning[0], "the CLI runs; it is the key that is missing"
+
+
+def test_serve_help_lists_plan_login():
+    out = subprocess.run([sys.executable, "-m", "openai_shim", "serve", "--help"],
+                         capture_output=True, text=True, timeout=60)
+    assert "--plan-login" in out.stdout and "OPENAI_SHIM_PLAN_LOGIN" in out.stdout

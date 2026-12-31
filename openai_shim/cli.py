@@ -12,7 +12,15 @@ import secrets
 import signal
 import sys
 
-from .config import ConfigError, Settings, build_router, load_toml, with_overrides
+from .config import (
+    PLAN_LOGIN_ENV,
+    ConfigError,
+    Settings,
+    build_router,
+    load_toml,
+    plan_login_from_env,
+    with_overrides,
+)
 from .proc import SERVER_KEY_ENV as API_KEY_ENV
 from .router import Router
 from .server import DEFAULT_PORT, Server, ServerConfig
@@ -50,6 +58,9 @@ def _build_parser() -> argparse.ArgumentParser:
                        help="model ids to list for a provider")
     serve.add_argument("--effort", action="append", default=[], metavar="PROVIDER=LEVEL",
                        help="reasoning effort for a provider when a request sends none")
+    serve.add_argument("--plan-login", action="store_true",
+                       help=f"let a provider with no API key use its CLI's own plan sign-in (or set "
+                            f"{PLAN_LOGIN_ENV}=1); off by default, check the provider's terms first")
     serve.add_argument("--pass-env", action="append", default=[], metavar="NAME",
                        help="pass this environment variable to the CLIs even if its name "
                             "looks like a credential (repeatable)")
@@ -58,25 +69,28 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _banner(server: Server) -> list[str]:
+def _banner(server: Server, plan_login: bool = False) -> list[str]:
     cfg = server.config
     shown = f"[{cfg.host}]" if ":" in cfg.host and not cfg.host.startswith("[") else cfg.host
     lines = [f"openai-shim serving http://{shown}:{server.port}/v1",
              "clients must send the bearer key" if cfg.api_key
-             else "no key set: loopback requests only"]
+             else "no key set: loopback requests only",
+             "plan login: on — a provider with no API key uses your CLI's own sign-in; your "
+             "provider's terms apply" if plan_login
+             else "plan login: off — providers run only on their API keys"]
     for name, provider in server.router.providers.items():
         tag = " (default)" if name == server.router.default else ""
         lines.append(f"{name}{tag}: models {', '.join(provider.models())}")
         if not server.available.get(name):
-            lines.append(f"WARNING: could not run the {name} CLI; requests to {name}/... will "
-                         f"fail until it is installed (--bin {name}=PATH)")
+            lines.append(f"WARNING: {name} cannot run, so requests to {name}/... will fail: "
+                         f"{provider.unready().message}")
     return lines
 
 
-async def _serve(config: ServerConfig, router: Router) -> None:
+async def _serve(config: ServerConfig, router: Router, plan_login: bool = False) -> None:
     server = Server(config, router)
     await server.start()
-    for line in _banner(server):
+    for line in _banner(server, plan_login):
         LOG.info("%s", line)
     main_task = asyncio.current_task()
     if os.name == "posix" and main_task is not None:
@@ -114,7 +128,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     settings = load_toml(args.config) if args.config else Settings()
     settings = with_overrides(
         settings, default_provider=args.default_provider, bins=args.bin, models=args.models,
-        efforts=args.effort)
+        efforts=args.effort, plan_login=args.plan_login or plan_login_from_env())
     router = build_router(settings, only=args.only, pass_env=args.pass_env)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(message)s", datefmt="%H:%M:%S", stream=sys.stderr)
@@ -122,7 +136,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         print(f"openai-shim: API key for this run: {api_key}  (clients send it as their API "
               f"key; set {API_KEY_ENV} to keep one across restarts)", file=sys.stderr, flush=True)
     try:
-        asyncio.run(_serve(config, router))
+        asyncio.run(_serve(config, router, settings.plan_login))
     except asyncio.CancelledError:
         return 0
     except OSError as exc:

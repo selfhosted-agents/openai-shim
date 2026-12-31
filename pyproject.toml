@@ -9,7 +9,7 @@ license-files = ["LICENSE"]
 authors = [{name = "The openai-shim contributors"}]
 keywords = ["openai", "openai-compatible", "llm", "proxy", "server", "cli", "claude", "claude-code", "codex"]
 
-# No runtime dependencies, on purpose: the server holds a login to a paid account, and every
+# No runtime dependencies, on purpose: the server holds a key or login to a paid account, and every
 # dependency would be a supply chain attached to that. `openai` is a dev extra only, for the
 # one test that uses the real client against the server.
 dependencies = []

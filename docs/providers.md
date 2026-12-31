@@ -8,8 +8,8 @@ file work for it at once.
 
 | Provider | Locked down | Streams tokens | Auth |
 |---|---|---|---|
-| `claude` (Claude Code) | No built-in tools, one turn, no plugins, slash commands or MCP servers but the shim's own tool bridge, which runs nothing | Yes | Your own plan login, local personal use only; `ANTHROPIC_API_KEY` for shared use |
-| `codex` (Codex CLI) | Read-only sandbox, approvals refused, your config and rules ignored, and its apps, plugins, browser, hooks, sub-agents and web search switched off. Codex has no way to remove its shell tool entirely, so the sandbox is the floor, not "no tools" | No: the whole reply arrives as one chunk, so a stream is one delta | Your own plan login (`codex login`), local personal use only; `CODEX_API_KEY` for shared use |
+| `claude` (Claude Code) | No built-in tools, one turn, no plugins, slash commands or MCP servers but the shim's own tool bridge, which runs nothing | Yes | `ANTHROPIC_API_KEY`; your plan's sign-in only with `--plan-login`, for local personal use |
+| `codex` (Codex CLI) | Read-only sandbox, approvals refused, your config and rules ignored, and its apps, plugins, browser, hooks, sub-agents and web search switched off. Codex has no way to remove its shell tool entirely, so the sandbox is the floor, not "no tools" | No: the whole reply arrives as one chunk, so a stream is one delta | `CODEX_API_KEY`; your plan's sign-in (`codex login`) only with `--plan-login`, for local personal use |
 
 ## Adopt before you build
 
@@ -29,12 +29,14 @@ class Provider(Protocol):
     tool_schema: Literal["string", "native"]
     def models(self) -> Sequence[str]: ...
     async def probe(self) -> bool: ...
+    def unready(self) -> Error: ...
     def ignored(self, req: Request) -> tuple[str, ...]: ...
     def run(self, req: Request, cwd: str, deadline: float) -> AsyncIterator[Event]: ...
 ```
 
-The constructor takes keyword arguments `bin`, `models`, `effort` and `pass_env`, any of which
-may be `None` or empty; raise `ValueError` for a setting you reject.
+The constructor takes keyword arguments `bin`, `models`, `effort`, `pass_env`, `context_length`
+and `plan_login`, any of which may be `None`, empty or false; raise `ValueError` for a setting
+you reject. `plan_login` is the server-wide `--plan-login`, off by default (see below).
 
 - `models()` is what `/v1/models` lists. The CLI may accept others.
 - `probe()` is whether the CLI can be run, usually by running `--help` through
@@ -42,7 +44,13 @@ may be `None` or empty; raise `ValueError` for a setting you reject.
   returns the flags the help text lists (`args=("exec",)` asks a subcommand, and
   `proc.run_quiet` runs any other short command, such as a login check). Cache a yes; ask
   again after a no. The server calls it
-  before every request, and `/health` reports it.
+  before every request, and `/health` reports it. A provider is ready only with a credential it
+  may use: an API key in the environment `child_env` builds, or, when `plan_login` is true, the
+  CLI's own sign-in. Check the key in that environment, so `--pass-env` and the scrub stay in
+  step with what the child sees.
+- `unready()` is the error a request gets while `probe()` says no: `base.not_found` when the
+  CLI cannot be run, and `base.no_key` (kind `auth`, a 401, naming the key to set and
+  `--plan-login`) when it runs but has no key. Never print a key's value.
 - `ignored(req)` names the request parameters this CLI cannot honour, in the OpenAI spelling
   (`reasoning_effort`), for the `X-Ignored-Params` header. Nothing is dropped unlisted.
 - `streams_tokens` is `False` when the CLI only returns whole replies. The server then passes
@@ -258,7 +266,7 @@ cached). `completion_tokens` is `output_tokens` alone, because `reasoning_output
 share of it, as in OpenAI's own usage (`reasoning_tokens`); adding them would count reasoning twice. There is no
 cost, so no `x_cost_usd`.
 
-**Models and effort.** The only listed model is `default`, which omits `-m` so the plan's own
+**Models and effort.** The only listed model is `default`, which omits `-m` so Codex's own
 default runs; any other id is passed as `-m` (set the list with `--models codex=default,...`).
 `reasoning_effort` `minimal`, `low`, `medium`, `high` and `xhigh` become
 `model_reasoning_effort`; `none` and `max` are named in `X-Ignored-Params`.
@@ -276,17 +284,21 @@ only route. The arguments are not checked against the tools' parameters, by Code
 shim. A schema Codex refuses on such a request is a 500 `invalid_tool_schema` (the shim built
 it), not the client's `invalid_json_schema`.
 
-**Probing.** `probe()` reads `codex exec --help` and then `codex login status`, and keeps a yes.
-A key in the environment (`CODEX_API_KEY` or `OPENAI_API_KEY`) counts as signed in without the
-check. A Codex whose help lacks a flag the command line needs is refused (503), not approximated.
-Not signed in is a no, so the server answers 503, and a login that fails mid-run is a 401.
+**Probing.** `probe()` reads `codex exec --help`, then looks for a key: `CODEX_API_KEY` or
+`OPENAI_API_KEY` in the environment. Without `--plan-login` that is all: no key is a no, and
+`codex login status` is never run. The key is also given to the child as `CODEX_API_KEY`, the
+name `codex exec` reads, so the key is what runs. With `--plan-login`, no key falls back to
+`codex login status`, and a yes is kept. A Codex whose help lacks a flag the command line needs
+is refused (503), not approximated. A no is a 401 `not_authenticated` (no key, or with plan
+login not signed in), and a key or login that fails mid-run is a 401 too.
 
 **Errors** come from `turn.failed`, the `error` event and stderr: "usage limit" and 429 are
 `rate_limit`; sign-in, 401 and 403 are `auth`; an unknown model, or one the plan does not
 include, is `model_not_found` (404); a schema Codex rejects is `invalid_json_schema`; the rest
 are `upstream_unavailable` or `internal`, quoting Codex, never the prompt.
 
-**Terms.** OpenAI's docs recommend API keys for automation. A plan login is for your own local
-use; `~/.codex/auth.json` is a credential and must never be shared, copied to a server or
+**Terms.** OpenAI's docs recommend API keys for automation, so a key is the default and a plan
+login needs `--plan-login`: check [OpenAI's terms](https://developers.openai.com/codex/auth)
+first. `~/.codex/auth.json` is a credential and must never be shared, copied to a server or
 committed. `OPENAI_API_KEY` and `CODEX_API_KEY` are kept in the child's environment (the scrub would strip
 both by suffix); `HOME` and `CODEX_HOME`, where the login is found, match no suffix and pass.

@@ -24,6 +24,7 @@ from .base import (
     TextDelta,
     ToolUse,
     Usage,
+    no_key,
     not_found,
     num,
     record,
@@ -71,11 +72,13 @@ WORKDIR = "the working directory"
 # ... and what a tool call's arguments say in its place: the client's own working directory, where it runs the call.
 HERE = "."
 
-INSTALL = "Install Claude Code (https://code.claude.com) and sign in by running `claude`"
+INSTALL = "Install Claude Code (https://code.claude.com) and set ANTHROPIC_API_KEY"
 
 # Credentials that live in the environment and must survive the scrub. A `claude setup-token`
 # login is a *_TOKEN, which the scrub would otherwise strip.
-KEEP_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
+KEY_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")  # what counts as an API key
+PLAN_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"  # a plan's token: only with --plan-login, never a key
+KEEP_ENV = (*KEY_ENV, PLAN_TOKEN_ENV)
 
 _AUTH_HINTS = ("not logged in", "/login", "invalid api key", "authentication_error",
                "authentication failed", "oauth token", "please run claude")
@@ -105,6 +108,7 @@ class ClaudeProvider:
     def __init__(
         self, *, bin: str | None = None, models: Sequence[str] | None = None,
         effort: str | None = None, pass_env: Sequence[str] = (), context_length: int | None = None,
+        plan_login: bool = False,
     ) -> None:
         if effort is not None and effort not in EFFORTS:
             raise ValueError(f"effort must be one of {', '.join(EFFORTS)}, got {effort!r}")
@@ -113,6 +117,7 @@ class ClaudeProvider:
         self.effort = effort
         self._models = tuple(models) if models else DEFAULT_MODELS
         self._keep = (*KEEP_ENV, *pass_env)
+        self.plan_login = plan_login  # False: a run needs an API key; True: the CLI's own sign-in will do
         self._flags: frozenset[str] | None = None
         self._lock = asyncio.Lock()
         self.workdir = workspace  # called once per run: the folder can be deleted while serving
@@ -128,7 +133,25 @@ class ClaudeProvider:
             async with self._lock:
                 if self._flags is None:
                     self._flags = await probe_help(self.bin)
-        return self._flags is not None
+        return self._flags is not None and (self.plan_login or self._has_key())
+
+    def unready(self) -> Error:
+        if self._flags is None:
+            return not_found(self.name, self.bin, INSTALL)
+        return no_key(self.name, KEY_ENV[0], "Anthropic")
+
+    def _env(self) -> dict[str, str]:
+        """The CLI's environment. A plan's token is dropped unless plan login is on, whatever
+        `--pass-env` says: it is the one credential the shim must not hand over by default."""
+        env = child_env(self._keep)
+        if not self.plan_login:
+            for name in [n for n in env if n.upper() == PLAN_TOKEN_ENV]:
+                del env[name]
+        return env
+
+    def _has_key(self) -> bool:
+        env = self._env()
+        return any(env.get(name) for name in KEY_ENV)
 
     def ignored(self, req: Request) -> tuple[str, ...]:
         if req.effort not in (None, "none") and "--effort" not in (self._flags or ()):
@@ -168,7 +191,7 @@ class ClaudeProvider:
 
     async def run(self, req: Request, cwd: str, deadline: float) -> AsyncIterator[Event]:
         if not await self.probe():
-            yield not_found(self.name, self.bin, INSTALL)
+            yield self.unready()
             return
         flags = self._flags or frozenset()
         tools: Toolset | None = getattr(req, "tools", None)  # set on a `native.ToolRequest`
@@ -240,7 +263,7 @@ class ClaudeProvider:
         child = None
         failure: Error | None = None
         try:
-            env = {**child_env(self._keep), **CHILD_ENV,
+            env = {**self._env(), **CHILD_ENV,
                    **(NO_THINKING if (req.effort or self.effort) == "none" else {})}
             child = await spawn(argv, cwd=workdir, env=env, prompt=stdin, deadline=deadline)
             async with contextlib.aclosing(child.lines(deadline)) as lines:
@@ -587,9 +610,9 @@ def classify(output: str, api_status: object, stderr: str, limited: bool = False
         return Error("rate_limit", f"Claude Code reports a usage or rate limit: {said} "
                      "Try again later.")
     if api_status in (401, 403) or any(h in text for h in _AUTH_HINTS):
-        return Error("auth", "The claude CLI is not signed in or its credentials were rejected. "
-                     "Run `claude` and complete /login, or start the server with "
-                     f"ANTHROPIC_API_KEY set. The CLI said: {said}")
+        return Error("auth", "The claude CLI has no credentials it accepts. Check that "
+                     "ANTHROPIC_API_KEY is valid (with --plan-login, run `claude` and complete "
+                     f"/login instead). The CLI said: {said}")
     if api_status == 404 or "selected model" in text:
         return Error("bad_request", "The model does not exist or is not available to this "
                      f"account. The CLI said: {said}", "model_not_found")
