@@ -1,0 +1,52 @@
+name: release
+
+# A `v*` tag builds the sdist and wheel and publishes them to PyPI through trusted publishing (OIDC): no token and no secret
+# exist anywhere. Until the owner registers the pending publisher on pypi.org (see CONTRIBUTING.md, "Releasing"), the publish
+# job's token exchange is refused and the run fails, which changes nothing. Every action is pinned by full commit SHA, as in
+# ci.yml, and moves only by a reviewed Dependabot PR.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - run: uv build
+      - name: the tag is the version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          test -f "dist/openai_shim-${TAG#v}-py3-none-any.whl" \
+            || { echo "tag $TAG does not match the version built:"; ls dist; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.repository == 'selfhosted-agents/openai-shim'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: pypi
+    permissions:
+      id-token: write   # the one permission trusted publishing needs, on this job only
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

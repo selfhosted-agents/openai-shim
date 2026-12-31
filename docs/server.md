@@ -10,6 +10,7 @@ the quick start; this page has the details.
 |---|---|---|
 | `--host` | `127.0.0.1` | Address to bind. Anything but loopback needs `OPENAI_SHIM_API_KEY`. |
 | `--port` | `8765` | Port; `0` picks a free one (the startup log prints it). |
+| `--key auto` | | Make a random API key at start, print it once to stderr, and require it, in place of `OPENAI_SHIM_API_KEY` (both set is refused). A new key at every start; no flag leaves the default as it is. |
 | `--timeout SECONDS` | `600` | Wall-clock limit for one run, queueing excluded. Positive and finite: `nan` and `inf` are refused. |
 | `--max-concurrency N` | `4` | Runs at once. The rest wait, and a client that leaves while waiting is dropped. |
 | `--max-body-mb MB` | `8` | Largest request body. Larger is a 413. Positive and finite. |
@@ -23,7 +24,7 @@ the quick start; this page has the details.
 | `-v` | | Debug logging, including each command line with the schema replaced by its size. |
 
 The key clients must send is read from `OPENAI_SHIM_API_KEY` and is never accepted as a flag,
-so it stays out of the process list. It is not a provider's own credential (`ANTHROPIC_API_KEY`
+so it stays out of the process list (`--key auto` takes no secret: it makes one). It is not a provider's own credential (`ANTHROPIC_API_KEY`
 and so on): that is what the CLI uses to reach its vendor.
 
 `python -m openai_shim serve` works as well as the `openai-shim` script. A bad flag or config
@@ -50,11 +51,15 @@ back as `model`. An unknown prefix is a 404 `model_not_found`; an id that starts
 anything but a letter or digit, so could be read as a flag, is a 400.
 
 `GET /health` returns `{"status": "ok", "providers": {"claude": true}}`. A provider is `false`
-when its CLI cannot be run (for Codex, also when it is not signed in). When a key is set,
-`/health` needs it like every other route. The answer is cached for 30 seconds, so a monitor
-that polls it starts each provider's check (`--help`, and for Codex `login status`) at most
-once per window, however often it asks. Installing a CLI needs no restart: a chat request
-looks again, and `/health` catches up within the window.
+when its CLI cannot be run (for Codex, also when it is not signed in). `status` is `"ok"` while
+at least one provider can run and `"degraded"` when none can; both are HTTP 200, since the server
+itself is up, so check the body, not the status code. `GET /v1/models` lists only the ids of
+providers that can run, so it is empty when `/health` says `degraded`, and `GET /v1/models/{id}`
+is a 404 `model_not_found` for a provider that cannot. When a key is set, `/health` needs it like
+every other route. The answer is cached for 30 seconds, so a monitor that polls it starts each
+provider's check (`--help`, and for Codex `login status`) at most once per window, however often
+it asks. Installing a CLI needs no restart: a chat request looks again, and `/health` and
+`/v1/models` catch up within the window.
 
 The request target may be a path (`/v1/models`) or, as a proxy-minded client sends it, an
 absolute URL (`http://host:port/v1/models`); the scheme and authority are ignored and the
@@ -169,7 +174,7 @@ The server's own errors:
 | 400 | `invalid_value`, `invalid_type`, `missing_required_parameter`, `unsupported_parameter`, `unsupported_content_type`, `invalid_image_url`, `invalid_json` | A bad or unsupported request: audio or files; an image that is not an https link or a base64 PNG, JPEG, GIF or WebP data URL of at most 5 MB, or any image on Codex; a bad `tools`, `tool_choice` or tool message; `tools` with `response_format`, or for a provider without tool support; `functions`, `n` above 1; a model name that could be a flag. |
 | 400 | none | Malformed HTTP: the request line or target, a header, a `Content-Length` that is not 1 to 18 ASCII digits, or a chunk size that is not hex digits. |
 | 401 | `invalid_api_key` | A key is required and missing or wrong, on every route including `/health`. This is the server's key; `not_authenticated` is the CLI's login. |
-| 403 | `host_not_allowed` | No key set and the `Host` header names something else than loopback or `--host`. A missing `Host` is accepted. |
+| 403 | `host_not_allowed` | No key set and the `Host` header names something else than loopback or `--host`, such as `host.docker.internal` from a container. The message says the fix: set `OPENAI_SHIM_API_KEY` (or `--key auto`) and send it as the bearer. A missing `Host` is accepted. |
 | 404 | `model_not_found`, `not_found` | An unknown provider prefix, or an unknown route. |
 | 405 / 411 | `method_not_allowed`, `length_required` | |
 | 413 / 415 | `request_too_large`, `unsupported_media_type` | Body over the cap; not `application/json`. |

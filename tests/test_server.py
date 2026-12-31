@@ -96,6 +96,31 @@ def test_health_needs_the_key_when_one_is_set(serve):
     error_of(server.request("POST", "/health", headers=bearer()), 405, "method_not_allowed")
 
 
+def test_health_is_ok_while_one_provider_can_run_and_degraded_when_none_can(serve_router):
+    one, two = ScriptedProvider("one", [Done()]), ScriptedProvider("two", [Done()], up=False)
+    mixed = serve_router(Router({"one": one, "two": two}, "one")).request("GET", "/health")
+    assert mixed.status == 200
+    assert mixed.json() == {"status": "ok", "providers": {"one": True, "two": False}}
+
+    none = serve_router(Router({"two": two}, "two")).request("GET", "/health")
+    assert none.status == 200, "still a 200, so a liveness probe passes: the server is up"
+    assert none.json() == {"status": "degraded", "providers": {"two": False}}
+
+
+def test_health_says_degraded_for_a_missing_cli_and_ok_once_it_appears(
+        serve, tmp_path, monkeypatch):
+    target = tmp_path / "late-claude"
+    server = serve(provider_settings={"bin": str(target)})
+    assert server.request("GET", "/health").json() == {
+        "status": "degraded", "providers": {"claude": False}}
+    target.write_text(Path(FAKE_CLI).read_text())
+    target.chmod(0o755)
+    assert server.chat().status == 200  # a chat request looks again
+    monkeypatch.setattr(server_module, "HEALTH_CACHE_S", 0.0)  # the window has passed
+    assert server.request("GET", "/health").json() == {
+        "status": "ok", "providers": {"claude": True}}
+
+
 class CountingProvider(ScriptedProvider):
     """A provider whose probe is slow, and counts how often it is asked."""
 
@@ -153,6 +178,31 @@ def test_models_publish_a_context_length_only_where_the_provider_knows_one(serve
     assert {m["id"]: m.get("context_length") for m in body["data"]} == {
         "claude/sonnet": 200_000, "claude/opus": 200_000, "claude/haiku": 200_000}
     assert serve().request("GET", "/v1/models/claude/sonnet").json()["context_length"] == 200_000
+
+
+def test_models_lists_only_what_a_provider_can_run_and_agrees_with_health(
+        serve_router, monkeypatch):
+    one = ScriptedProvider("one", [Done()])
+    two = ScriptedProvider("two", [Done()], up=False)
+    server = serve_router(Router({"one": one, "two": two}, "one"))
+
+    def listed():
+        return [m["id"] for m in server.request("GET", "/v1/models").json()["data"]]
+
+    assert listed() == ["one/one", "one/two"], "two's ids are dropped while its CLI is down"
+    assert server.request("GET", "/v1/models/one/one").status == 200
+    error = error_of(server.request("GET", "/v1/models/two/one"), 404, "model_not_found")
+    assert "two CLI cannot be run" in error["message"] and error["param"] == "model"
+
+    one.up = False  # now nothing can run: an empty list, and /health says degraded
+    monkeypatch.setattr(server_module, "HEALTH_CACHE_S", 0.0)
+    assert listed() == []
+    assert server.request("GET", "/health").json()["status"] == "degraded"
+
+    two.up = True  # and it is listed again as soon as it can run
+    assert listed() == ["two/one", "two/two"]
+    assert server.request("GET", "/v1/models/two/one").status == 200
+    error_of(server.request("GET", "/v1/models/one/one"), 404, "model_not_found")
 
 
 def test_any_model_id_can_be_retrieved_or_used_under_a_known_provider(serve):
@@ -628,6 +678,20 @@ def test_without_a_key_a_foreign_host_header_is_refused(serve):
     assert server.chat(headers={"Host": "localhost:8765"}).status == 200
     assert server.chat(headers={"Host": "[::1]:8765"}).status == 200
     assert len(server.calls()) == 2
+
+
+def test_the_host_refusal_names_the_fix_and_the_fix_works_from_a_container(serve):
+    """host.docker.internal is what a container calls the host: without a key it is a 403 that
+    says what to do, and with the key the same request is served."""
+    docker = {"Host": "host.docker.internal:8765"}
+    error = error_of(serve().chat(headers=docker), 403, "host_not_allowed")
+    assert "'host.docker.internal:8765'" in error["message"]
+    assert API_KEY_ENV in error["message"] and "bearer" in error["message"]
+    assert "--key auto" in error["message"]
+
+    server = serve(api_key=KEY)
+    error_of(server.chat(headers=docker), 401, "invalid_api_key")
+    assert server.chat(headers={**docker, **bearer()}).status == 200
 
 
 def test_a_form_post_is_refused_so_a_web_page_cannot_fire_one_blind(serve):

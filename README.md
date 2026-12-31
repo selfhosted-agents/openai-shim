@@ -7,13 +7,16 @@ A local OpenAI-compatible endpoint backed by vendor CLIs in headless mode, with 
 You need Python 3.11+, Git, and a supported CLI, signed in or with its API key set: [Claude Code](https://code.claude.com) or [Codex](https://github.com/openai/codex).
 
 ```bash
-uv tool install git+https://github.com/selfhosted-agents/openai-shim
-openai-shim serve
+git clone https://github.com/selfhosted-agents/openai-shim
+cd openai-shim
+uv run openai-shim serve
 ```
 
-It is not on PyPI yet, so this installs from the repository; `uv tool upgrade openai-shim` updates it. No uv? `curl -LsSf https://astral.sh/uv/install.sh | sh`. If `openai-shim` is then not found, run `uv tool update-shell` and open a new terminal.
+It listens on `http://127.0.0.1:8765/v1`; `serve --help` lists the options. No uv? `curl -LsSf https://astral.sh/uv/install.sh | sh`.
 
-From a clone: `uv run openai-shim serve`. It listens on `http://127.0.0.1:8765/v1`; `serve --help` lists the options.
+To keep it installed instead, `uv tool install git+https://github.com/selfhosted-agents/openai-shim` (or `pipx install git+https://github.com/selfhosted-agents/openai-shim`), then `openai-shim serve`. `uv tool upgrade openai-shim` updates it. If `openai-shim` is then not found, run `uv tool update-shell` and open a new terminal.
+
+Once it is on PyPI (not yet), `uvx openai-shim serve` will run it with no clone or install.
 
 ## Use it
 
@@ -38,7 +41,88 @@ for model in ("claude/sonnet", "sonnet"):   # the same model, named both ways
     print(reply.choices[0].message.content)  # add stream=True for server-sent events
 ```
 
-`GET /v1/models` lists the prefixed ids, `GET /health` says which providers can run. If you set `OPENAI_SHIM_API_KEY`, clients send that value as the API key.
+`GET /v1/models` lists the prefixed ids of the providers that can run. `GET /health` says which can, with `"status": "degraded"` (still HTTP 200) when none can. If you set `OPENAI_SHIM_API_KEY`, clients send that value as the API key.
+
+## From a container
+
+A container reaches the shim on the host as `host.docker.internal`. With no key the shim answers only to localhost (a 403 `host_not_allowed`), so set one and give the client the same value:
+
+```bash
+export OPENAI_SHIM_API_KEY=$(openssl rand -hex 24)
+openai-shim serve
+```
+
+In the container's client: base URL `http://host.docker.internal:8765/v1`, API key the same `OPENAI_SHIM_API_KEY` value. To try it without exporting one, `openai-shim serve --key auto` makes a key, prints it once to stderr and uses it; it is new at every start.
+
+Docker Desktop reaches a shim bound to `127.0.0.1`. On Linux, run the container with `--add-host=host.docker.internal:host-gateway` and serve beyond loopback with `serve --host 0.0.0.0`, which is allowed because a key is set. There is no TLS, so keep the port off untrusted networks.
+
+## Run it in the background
+
+`serve` runs in the foreground, like `ollama serve`. To start it at login with its log in a file, write the key to an env file once:
+
+```bash
+mkdir -p ~/.config/openai-shim
+(umask 077; echo "OPENAI_SHIM_API_KEY=$(openssl rand -hex 24)" > ~/.config/openai-shim/env)
+```
+
+Clients send that value as their API key. Both units assume `openai-shim` is installed (`uv tool install` and `pipx` put it in `~/.local/bin`) and the vendor CLI is signed in. If a CLI lives somewhere else, add its folder to `PATH` in the unit.
+
+**macOS (launchd).** The log is `~/Library/Logs/openai-shim.log`.
+
+```bash
+mkdir -p ~/Library/LaunchAgents ~/Library/Logs
+cat > ~/Library/LaunchAgents/local.openai-shim.plist <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>local.openai-shim</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>exec >> "$HOME/Library/Logs/openai-shim.log" 2>&amp;1; set -a; . "$HOME/.config/openai-shim/env"; PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; exec openai-shim serve</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+</dict>
+</plist>
+EOF
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.openai-shim.plist
+```
+
+Follow the log with `tail -f ~/Library/Logs/openai-shim.log`. Stop it with `launchctl bootout gui/$(id -u)/local.openai-shim`; run `bootstrap` again to start it.
+
+**Linux (systemd user unit).** The log is `~/.local/state/openai-shim/serve.log`.
+
+```bash
+mkdir -p ~/.config/systemd/user ~/.local/state/openai-shim
+cat > ~/.config/systemd/user/openai-shim.service <<'EOF'
+[Unit]
+Description=openai-shim, a local OpenAI-compatible endpoint
+
+[Service]
+EnvironmentFile=%h/.config/openai-shim/env
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/openai-shim serve
+StandardError=append:%h/.local/state/openai-shim/serve.log
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+EOF
+systemctl --user daemon-reload
+systemctl --user enable --now openai-shim
+```
+
+Follow the log with `tail -f ~/.local/state/openai-shim/serve.log`. Stop it with `systemctl --user disable --now openai-shim`. To start at boot instead of at login, run `loginctl enable-linger "$USER"`. Neither log is rotated, and each holds one line per request, never a prompt or the key.
 
 ## More than one provider
 

@@ -371,7 +371,9 @@ class Server:
             return
         raise ApiError(
             403, f"Host {host!r} is not allowed. Without an API key this server only answers "
-                 f"to localhost.", code="host_not_allowed")
+                 f"to localhost. To use another name, such as host.docker.internal, set "
+                 f"{API_KEY_ENV} (or start with --key auto) and send it as the bearer key.",
+            code="host_not_allowed")
 
     def _check_auth(self, request: _Request) -> None:
         key = self.config.api_key
@@ -396,18 +398,29 @@ class Server:
         if path == "/health":
             self._allow(method, "GET")
             self._check_auth(request)
-            await _send_json(writer, 200, {"status": "ok", "providers": await self._probed()})
+            up = await self._probed()
+            # Still a 200 when nothing can run, so a liveness probe passes: the server is up.
+            await _send_json(writer, 200, {
+                "status": "ok" if any(up.values()) else "degraded", "providers": up})
             return 200
         if path == "/models":
             self._allow(method, "GET")
             self._check_auth(request)
-            await _send_json(writer, 200, models_body(self.router.models(), self.router.windows()))
+            up = await self._probed()
+            # Only what a provider can run now, the same answer /health gives.
+            listed = [(m, owner) for m, owner in self.router.models() if up.get(owner)]
+            await _send_json(writer, 200, models_body(listed, self.router.windows()))
             return 200
         if path.startswith("/models/"):
             self._allow(method, "GET")
             self._check_auth(request)
             name = unquote(path[len("/models/"):])
             provider, local = self.router.resolve(name)
+            if not (await self._probed()).get(provider.name):
+                raise ApiError(
+                    404, f"The model {name!r} is not available: the {provider.name} CLI cannot "
+                         f"be run (GET /health says which providers can).",
+                    param="model", code="model_not_found")
             window = getattr(provider, "context_length", None)
             await _send_json(writer, 200, model_object(name, provider.name, window(local) if window else None))
             return 200
