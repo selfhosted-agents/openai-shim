@@ -2,18 +2,19 @@
 
 A local OpenAI-compatible endpoint backed by vendor CLIs in headless mode, with no runtime dependencies.
 
-**An experiment, for learning and personal use.** openai-shim is not affiliated with or endorsed by Anthropic or OpenAI. Run it with an API key. Using a subscription plan's sign-in instead is governed by that provider's terms, which change: the shim refuses it unless you start it with `--plan-login`, after you have read them. See [Auth and terms](#auth-and-terms).
+**An experiment, for learning and personal use.** openai-shim is not affiliated with or endorsed by Anthropic or OpenAI. It lets a tool on your machine try your own Claude or ChatGPT plan through the vendor's CLI. Whether your use is allowed is up to that provider's terms, which change, so plan sign-in stays off until you start it with `--plan-login`, after you have read them. For anything you rely on, share or automate, use the provider's API with an API key: you won't need this shim. See [Auth and terms](#auth-and-terms).
 
 ## Run it
 
-You need Python 3.11+, Git, and a supported CLI and its API key: [Claude Code](https://code.claude.com) or [Codex](https://github.com/openai/codex).
+You need Python 3.11+, Git, and a supported CLI, signed in or with its API key: [Claude Code](https://code.claude.com) or [Codex](https://github.com/openai/codex).
 
 ```bash
-export ANTHROPIC_API_KEY=...   # or CODEX_API_KEY for Codex
 git clone https://github.com/selfhosted-agents/openai-shim
 cd openai-shim
 uv run openai-shim serve
 ```
+
+With no `ANTHROPIC_API_KEY` or `CODEX_API_KEY` set, it will not use your plan's sign-in until you add `--plan-login`: add it only if the provider's terms allow your use.
 
 It listens on `http://127.0.0.1:8765/v1`; `serve --help` lists the options. No uv? `curl -LsSf https://astral.sh/uv/install.sh | sh`.
 
@@ -68,7 +69,7 @@ mkdir -p ~/.config/openai-shim
 (umask 077; echo "OPENAI_SHIM_API_KEY=$(openssl rand -hex 24)" > ~/.config/openai-shim/env)
 ```
 
-Clients send that value as their API key. Put the provider's key (`ANTHROPIC_API_KEY` or `CODEX_API_KEY`) in the same file. Both units assume `openai-shim` is installed (`uv tool install` and `pipx` put it in `~/.local/bin`) and the vendor CLI is installed. If a CLI lives somewhere else, add its folder to `PATH` in the unit.
+Clients send that value as their API key. Put the provider's key (`ANTHROPIC_API_KEY` or `CODEX_API_KEY`) in the same file, or, on your own plan, add `--plan-login` after `serve` in the unit. Both units assume `openai-shim` is installed (`uv tool install` and `pipx` put it in `~/.local/bin`) and the vendor CLI is installed. If a CLI lives somewhere else, add its folder to `PATH` in the unit.
 
 **macOS (launchd).** The log is `~/Library/Logs/openai-shim.log`.
 
@@ -174,7 +175,7 @@ Send `tools` as you would to OpenAI and run your own tool loop. The model only p
 
 ## Auth and terms
 
-Use an API key: `ANTHROPIC_API_KEY` for Claude, `CODEX_API_KEY` (or `OPENAI_API_KEY`) for Codex. Both providers recommend keys for programs and automation, and a key is the only option for anything shared or reachable over a network.
+With an API key you can usually call the provider's API directly, without the shim. The shim also runs on one: `ANTHROPIC_API_KEY` for Claude, `CODEX_API_KEY` (or `OPENAI_API_KEY`) for Codex. Both providers recommend keys for programs and automation, and a key is the only option for anything shared or reachable over a network.
 
 A subscription plan's sign-in is off by default. `serve --plan-login` (or `OPENAI_SHIM_PLAN_LOGIN=1`) lets a provider with no key fall back to its CLI's own sign-in. Turn it on only if that provider's current terms allow your use:
 
