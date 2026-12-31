@@ -19,6 +19,8 @@ from .base import (
     Request,
     TextDelta,
     Usage,
+    first_key,
+    no_key,
     not_found,
     num,
     pick_tag,
@@ -30,16 +32,15 @@ from .base import (
 LOG = logging.getLogger("openai_shim.codex")
 
 CODEX_EFFORTS = tuple(e for e in EFFORTS if e not in ("none", "max"))  # no "max"; "none" only on some models
-DEFAULT_MODEL = "default"  # not a Codex model: it means "no -m", so the plan's own default runs
+DEFAULT_MODEL = "default"  # not a Codex model: it means "no -m", so Codex's own default runs
 DEFAULT_MODELS = (DEFAULT_MODEL,)
 SCHEMA_FILE = "output-schema.json"
-INSTALL = ("Install the Codex CLI (https://github.com/openai/codex) and sign in by running "
-           "`codex login`")
+INSTALL = "Install the Codex CLI (https://github.com/openai/codex) and set CODEX_API_KEY"
 
 # API keys that must survive the scrub (they end in _API_KEY). The login lives in
 # CODEX_HOME or ~/.codex, which the scrub does not touch.
 KEEP_ENV = ("OPENAI_API_KEY", "CODEX_API_KEY")
-_KEY_ENV = ("CODEX_API_KEY", "OPENAI_API_KEY")
+_KEY_ENV = ("CODEX_API_KEY", "OPENAI_API_KEY")  # in the order the first one set is used
 
 # Every feature that adds a tool, a connector or a way out of the sandbox: docs/providers.md.
 DISABLED_FEATURES = (
@@ -88,6 +89,7 @@ class CodexProvider:
     def __init__(
         self, *, bin: str | None = None, models: Sequence[str] | None = None,
         effort: str | None = None, pass_env: Sequence[str] = (), context_length: int | None = None,
+        plan_login: bool = False,
     ) -> None:
         if effort is not None and effort not in CODEX_EFFORTS:
             raise ValueError(f"effort must be one of {', '.join(CODEX_EFFORTS)}, got {effort!r}")
@@ -96,6 +98,7 @@ class CodexProvider:
         self.effort = effort
         self._models = tuple(models) if models else DEFAULT_MODELS
         self._keep = (*KEEP_ENV, *pass_env)
+        self.plan_login = plan_login  # False: a run needs an API key; True: `codex login` will do
         self._flags: frozenset[str] | None = None
         self._signed_in = False
         self._lock = asyncio.Lock()
@@ -107,23 +110,35 @@ class CodexProvider:
         return self._window
 
     async def probe(self) -> bool:
-        """The CLI runs and is signed in. A yes is kept; a no is asked again next time."""
-        if self._flags is not None and self._signed_in:
-            return True
-        async with self._lock:
-            if self._flags is None:
-                self._flags = await probe_help(self.bin, args=("exec",))
-            if self._flags is not None and not self._signed_in:
-                self._signed_in = await self._login_ok()
-        return self._flags is not None and self._signed_in
+        """The CLI runs and has an API key (or, with plan login, is signed in). The key is read
+        every time; a stored login's yes is kept, and a no is asked again next time."""
+        if self._flags is None:
+            async with self._lock:
+                if self._flags is None:
+                    self._flags = await probe_help(self.bin, args=("exec",))
+        if self._flags is None:
+            return False
+        if first_key(self._env(), _KEY_ENV) is not None:
+            return True  # a key is a login of its own, and exec uses it: no `login status` needed
+        if not self.plan_login:
+            return False  # the stored login is never asked
+        if not self._signed_in:
+            async with self._lock:
+                self._signed_in = self._signed_in or await self._login_ok()
+        return self._signed_in
+
+    def _env(self) -> dict[str, str]:
+        """The CLI's environment. The first key set is also given as CODEX_API_KEY, the name
+        `codex exec` reads, so the key is what runs and a stored `codex login` is not."""
+        env = child_env(self._keep)
+        key = first_key(env, _KEY_ENV)
+        if key:
+            env["CODEX_API_KEY"] = key
+        return env
 
     async def _login_ok(self) -> bool:
-        # `codex login status` reads the stored login only. A key in the environment is a
-        # login of its own, and exec uses it, so it is never held up on that check.
-        env = child_env(self._keep)
-        if any(env.get(name) for name in _KEY_ENV):
-            return True
-        done = await run_quiet([self.bin, "login", "status"], env=env)
+        # `codex login status` reads the stored login only: asked with plan login on, and no key.
+        done = await run_quiet([self.bin, "login", "status"], env=self._env())
         return done is not None and done[0] == 0
 
     def ignored(self, req: Request) -> tuple[str, ...]:
@@ -146,20 +161,27 @@ class CodexProvider:
         argv.append("-")  # read the prompt from stdin
         return argv
 
-    def _unready(self) -> Error:
+    def unready(self) -> Error:
         if self._flags is None:
             return not_found(self.name, self.bin, INSTALL)
-        return Error("auth", "The codex CLI is not signed in. Run `codex login` (your own plan, "
-                     "for local personal use), or start the server with CODEX_API_KEY set.")
+        if not self.plan_login:
+            return no_key(self.name, _KEY_ENV[0], "OpenAI")
+        return Error("auth", "No API key for codex, and the codex CLI is not signed in. Set "
+                     "CODEX_API_KEY (recommended), or run `codex login` (your own plan, for local "
+                     "personal use; check OpenAI's terms first).")
 
     async def run(self, req: Request, cwd: str, deadline: float) -> AsyncIterator[Event]:
         if not await self.probe():
-            yield self._unready()
+            yield self.unready()
             return
         if req.images:
             yield Error("bad_request", "Images are not supported by codex yet: send them to a "
                         "claude model, or remove the image parts.", "unsupported_content_type",
                         "messages")
+            return
+        env = self._env()  # one snapshot: what is checked here is what the child gets
+        if not self.plan_login and first_key(env, _KEY_ENV) is None:  # the key went away since probe()
+            yield self.unready()
             return
         flags = self._flags or frozenset()
         missing = [f for f in _REQUIRED_FLAGS if f not in flags]
@@ -189,7 +211,7 @@ class CodexProvider:
         child = None
         failure: Error | None = None
         try:
-            child = await spawn(argv, cwd=cwd, env=child_env(self._keep), prompt=_stdin(req),
+            child = await spawn(argv, cwd=cwd, env=env, prompt=_stdin(req),
                                 deadline=deadline)
             async with contextlib.aclosing(child.lines(deadline)) as lines:
                 async for line in lines:
@@ -307,8 +329,8 @@ def classify(message: str, stderr: str, tools: bool = False) -> Error:
     if status == 429 or _has(text, _LIMIT_HINTS):
         return Error("rate_limit", f"Codex reports a usage or rate limit: {said} Try again later.")
     if status in (401, 403) or _has(text, _AUTH_HINTS):
-        return Error("auth", "The codex CLI is not signed in or its credentials were rejected. "
-                     "Run `codex login`, or start the server with CODEX_API_KEY set. "
+        return Error("auth", "The codex CLI has no credentials it accepts. Check that "
+                     "CODEX_API_KEY is valid (with --plan-login, run `codex login` instead). "
                      f"The CLI said: {said}")
     if _has(text, _SCHEMA_HINTS):
         if tools:
@@ -322,7 +344,7 @@ def classify(message: str, stderr: str, tools: bool = False) -> Error:
     if "model_not_found" in text or ("model" in text and (
             status == 404 or _has(text, _MODEL_HINTS))):
         return Error("bad_request", "The model does not exist or is not available on this "
-                     f"plan. Use codex/default for the plan's own model. The CLI said: {said}",
+                     f"account. Use codex/default for Codex's own default model. The CLI said: {said}",
                      "model_not_found")
     if _has(text, _CONTEXT_HINTS):
         return Error("bad_request", f"The conversation is too long for the model: {said}",

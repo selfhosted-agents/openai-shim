@@ -384,6 +384,49 @@ def test_the_child_environment_is_scrubbed_of_credentials(serve, monkeypatch):
     assert "DEPLOY_API_KEY" in names, "--pass-env is deliberate and honoured"
 
 
+def test_without_plan_login_a_plan_token_never_reaches_the_child_but_the_key_does(
+        serve, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-0000")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat-test-0000")
+    server = serve(plan_login=False)
+    assert server.chat().status == 200
+    names = only_call(server)["env"]
+    assert "ANTHROPIC_API_KEY" in names and "CLAUDE_CODE_OAUTH_TOKEN" not in names
+
+
+def test_without_plan_login_and_no_key_every_route_says_the_provider_is_not_ready(
+        serve, monkeypatch):
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat-test-0000")  # a plan token is no key
+    server = serve(plan_login=False)
+    error = error_of(server.chat(), 401, "not_authenticated")
+    assert error["type"] == "authentication_error"
+    assert "No API key for claude: set ANTHROPIC_API_KEY (recommended)" in error["message"]
+    assert "--plan-login" in error["message"] and "sk-ant-oat-test-0000" not in error["message"]
+    error_of(server.chat(stream=True), 401, "not_authenticated")
+    assert server.calls() == [], "the CLI was never run"
+    assert server.request("GET", "/health").json() == {"status": "degraded", "providers": {"claude": False}}
+    assert server.request("GET", "/v1/models").json()["data"] == []
+    error_of(server.request("GET", "/v1/models/claude/haiku"), 404, "model_not_found")
+
+
+def test_without_plan_login_a_key_in_the_environment_is_what_makes_it_ready(serve, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-0000")
+    server = serve(plan_login=False)
+    assert server.chat().status == 200
+    assert server.request("GET", "/health").json() == {"status": "ok", "providers": {"claude": True}}
+
+
+def test_with_plan_login_a_provider_with_no_key_runs_on_the_clis_own_sign_in(serve, monkeypatch):
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    server = serve(plan_login=True)
+    assert server.chat().status == 200
+    assert server.request("GET", "/health").json()["providers"] == {"claude": True}
+
+
 def test_ignored_parameters_are_named_in_a_response_header(serve):
     server = serve()
     resp = server.chat(temperature=0.1, top_p=0.5, stop=["x"], max_tokens=10)

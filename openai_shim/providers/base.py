@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -116,7 +116,12 @@ class Provider(Protocol):
         ...
 
     async def probe(self) -> bool:
-        """Whether the CLI can be run. Cheap once it has answered yes; retried after no."""
+        """Whether the CLI can be run, with a credential it may use: an API key, or with `plan_login`
+        the CLI's own sign-in. Cheap once it has answered yes; retried after no."""
+        ...
+
+    def unready(self) -> Error:
+        """The error a request gets while `probe()` says no: no CLI to run, or no API key."""
         ...
 
     def ignored(self, req: Request) -> tuple[str, ...]:
@@ -177,6 +182,19 @@ def record(line: bytes) -> dict | None:
     except json.JSONDecodeError:
         return None
     return parsed if isinstance(parsed, dict) else None
+
+
+def first_key(env: Mapping[str, str], names: Sequence[str]) -> str | None:
+    """The first of `names` that `env` sets to something besides blanks, trimmed (the CLIs
+    trim a key too and then ignore a blank one), or None."""
+    return next((v for n in names if (v := (env.get(n) or "").strip())), None)
+
+
+def no_key(name: str, key_env: str, vendor: str) -> Error:
+    """The error for a provider that has no API key while plan sign-in is off (the default)."""
+    return Error(
+        "auth", f"No API key for {name}: set {key_env} (recommended). To use your own plan's "
+        f"sign-in instead, check {vendor}'s terms first, then start with --plan-login.")
 
 
 def not_found(name: str, bin: str, install: str) -> Error:

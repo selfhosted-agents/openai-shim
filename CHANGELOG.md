@@ -34,7 +34,12 @@ First release, under the MIT licence.
   as the bearer), and `serve --key auto` makes a key, prints it once to stderr and uses it.
 - **Background.** The README has a launchd agent and a systemd user unit that start `serve` at
   login with its key from an env file and its log in a file.
+- **Auth.** Plan sign-in is off by default: a provider runs on its API key, and `--plan-login`
+  (or `OPENAI_SHIM_PLAN_LOGIN=1`, or `plan_login = true` in the config file) turns the old
+  fallback back on. Without a key a provider is not ready: `/health` says `false` and a
+  request is a 401 that names the key to set. A Claude plan token
+  (`CLAUDE_CODE_OAUTH_TOKEN`) is not passed to the CLI unless plan login is on.
 - **Safety.** Loopback by default; a bearer key from `OPENAI_SHIM_API_KEY` is required for any
-  other bind. Credentials are stripped from the CLI's environment except its own login, bodies
+  other bind. Credentials are stripped from the CLI's environment except its provider's key, bodies
   are capped, runs are timed and limited, and the CLI's process group is killed on disconnect
   or timeout.

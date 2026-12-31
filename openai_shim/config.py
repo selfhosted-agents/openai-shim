@@ -1,6 +1,7 @@
 """Optional `--config file.toml`, and the flags that override it.
 
     default_provider = "claude"
+    plan_login = false             # true: a provider with no API key may use its CLI's own sign-in
 
     [providers.claude]
     bin = "/opt/bin/claude"        # default: the name on PATH
@@ -11,12 +12,15 @@
 
 from __future__ import annotations
 
+import os
 import tomllib
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
 from . import providers
 from .router import Router
+
+PLAN_LOGIN_ENV = "OPENAI_SHIM_PLAN_LOGIN"
 
 
 class ConfigError(Exception):
@@ -35,6 +39,7 @@ class ProviderSettings:
 class Settings:
     default_provider: str | None = None
     providers: Mapping[str, ProviderSettings] = field(default_factory=dict)
+    plan_login: bool = False  # off: a provider runs only on its API key
 
 
 def load_toml(path: str) -> Settings:
@@ -44,12 +49,15 @@ def load_toml(path: str) -> Settings:
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise ConfigError(f"Cannot read config {path!r}: {exc}") from exc
 
-    unknown = set(data) - {"default_provider", "providers"}
+    unknown = set(data) - {"default_provider", "providers", "plan_login"}
     if unknown:
         raise ConfigError(f"{path}: unknown key(s) {sorted(unknown)}.")
     default = data.get("default_provider")
     if default is not None and not isinstance(default, str):
         raise ConfigError(f"{path}: default_provider must be a string.")
+    plan_login = data.get("plan_login", False)
+    if not isinstance(plan_login, bool):
+        raise ConfigError(f"{path}: plan_login must be true or false.")
     tables = data.get("providers", {})
     if not isinstance(tables, dict):
         raise ConfigError(f"{path}: providers must be a table.")
@@ -73,7 +81,19 @@ def load_toml(path: str) -> Settings:
         parsed[name] = ProviderSettings(
             bin=table.get("bin"), models=tuple(models) if models else None,
             effort=table.get("effort"), context_length=window)
-    return Settings(default, parsed)
+    return Settings(default, parsed, plan_login)
+
+
+def plan_login_from_env() -> bool:
+    """Whether `OPENAI_SHIM_PLAN_LOGIN` turns plan login on: 1, true or yes. Unset, empty, 0, false
+    and no leave it off; any other value is refused rather than guessed at."""
+    value = (os.environ.get(PLAN_LOGIN_ENV) or "").strip().lower()
+    if value in ("", "0", "false", "no"):
+        return False
+    if value in ("1", "true", "yes"):
+        return True
+    raise ConfigError(f"{PLAN_LOGIN_ENV} must be 1, true or yes to turn plan login on, or left "
+                      "unset (or 0, false, no) to keep it off.")
 
 
 def _pairs(items: Iterable[str], flag: str) -> list[tuple[str, str]]:
@@ -88,9 +108,10 @@ def _pairs(items: Iterable[str], flag: str) -> list[tuple[str, str]]:
 
 def with_overrides(
     settings: Settings, *, default_provider: str | None = None, bins: Iterable[str] = (),
-    models: Iterable[str] = (), efforts: Iterable[str] = (),
+    models: Iterable[str] = (), efforts: Iterable[str] = (), plan_login: bool = False,
 ) -> Settings:
-    """`settings` with flag values on top. The flags take PROVIDER=VALUE."""
+    """`settings` with flag values on top. The flags take PROVIDER=VALUE; `plan_login` can only
+    turn plan login on, so the file's `true` is never undone by a flag that was not given."""
     merged = dict(settings.providers)
 
     def set_(flag: str, items: Iterable[str], field_: str, convert=lambda v: v) -> None:
@@ -102,7 +123,8 @@ def with_overrides(
     set_("--bin", bins, "bin")
     set_("--models", models, "models", lambda v: tuple(m for m in v.split(",") if m))
     set_("--effort", efforts, "effort")
-    return Settings(default_provider or settings.default_provider, merged)
+    return Settings(default_provider or settings.default_provider, merged,
+                    settings.plan_login or plan_login)
 
 
 def build_router(
@@ -123,7 +145,7 @@ def build_router(
         try:
             built[name] = providers.load(name)(
                 bin=cfg.bin, models=cfg.models, effort=cfg.effort, pass_env=tuple(pass_env),
-                context_length=cfg.context_length)
+                context_length=cfg.context_length, plan_login=settings.plan_login)
         except ValueError as exc:
             raise ConfigError(f"provider {name}: {exc}") from exc
     return Router(built, default)

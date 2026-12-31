@@ -20,12 +20,15 @@ the quick start; this page has the details.
 | `--bin PROVIDER=PATH` | the CLI's name | The executable to run. Repeatable. |
 | `--models PROVIDER=A,B` | the provider's own | Ids listed under `/v1/models`. Repeatable. |
 | `--effort PROVIDER=LEVEL` | none | Effort used when a request sends no `reasoning_effort`. Repeatable. |
+| `--plan-login` | off | Let a provider with no API key use its CLI's own plan sign-in. Check the provider's terms first ([README](../README.md#auth-and-terms)). Also `OPENAI_SHIM_PLAN_LOGIN=1` and `plan_login = true` in the config file. |
 | `--pass-env NAME` | | Hand this environment variable to the CLIs despite its credential-like name, such as cloud credentials. Repeatable. |
 | `-v` | | Debug logging, including each command line with the schema replaced by its size. |
 
 The key clients must send is read from `OPENAI_SHIM_API_KEY` and is never accepted as a flag,
 so it stays out of the process list (`--key auto` takes no secret: it makes one). It is not a provider's own credential (`ANTHROPIC_API_KEY`
 and so on): that is what the CLI uses to reach its vendor.
+
+`OPENAI_SHIM_PLAN_LOGIN` is read at start: `1`, `true` or `yes` (any case) turns plan login on; unset, empty, `0`, `false` and `no` leave it off, and anything else is refused. The flag, the variable and the config file each turn it on, and none of them turns off what another turned on.
 
 `python -m openai_shim serve` works as well as the `openai-shim` script. A bad flag or config
 is refused before anything listens, with exit code 2.
@@ -34,6 +37,7 @@ is refused before anything listens, with exit code 2.
 
 ```toml
 default_provider = "claude"
+plan_login = false             # true: a provider with no API key may use its CLI's own sign-in
 
 [providers.claude]
 bin = "/opt/bin/claude"        # default: the name on PATH
@@ -51,13 +55,14 @@ back as `model`. An unknown prefix is a 404 `model_not_found`; an id that starts
 anything but a letter or digit, so could be read as a flag, is a 400.
 
 `GET /health` returns `{"status": "ok", "providers": {"claude": true}}`. A provider is `false`
-when its CLI cannot be run (for Codex, also when it is not signed in). `status` is `"ok"` while
+when its CLI cannot be run, or it has no API key and plan login is off (with `--plan-login`, Codex is
+also `false` when it is not signed in). `status` is `"ok"` while
 at least one provider can run and `"degraded"` when none can; both are HTTP 200, since the server
 itself is up, so check the body, not the status code. `GET /v1/models` lists only the ids of
 providers that can run, so it is empty when `/health` says `degraded`, and `GET /v1/models/{id}`
 is a 404 `model_not_found` for a provider that cannot. When a key is set, `/health` needs it like
 every other route. The answer is cached for 30 seconds, so a monitor that polls it starts each
-provider's check (`--help`, and for Codex `login status`) at most once per window, however often
+provider's check (`--help`, and for Codex with `--plan-login` `login status`) at most once per window, however often
 it asks. Installing a CLI needs no restart: a chat request looks again, and `/health` and
 `/v1/models` catch up within the window.
 
@@ -140,7 +145,7 @@ these counts with the model and effort, never the prompt.
 A stream is a role chunk, content chunks, a chunk with `finish_reason`, a usage chunk if
 `stream_options.include_usage` is set, and `data: [DONE]`, with chunked transfer encoding. The
 status line is held back until the first text arrives, so a run that fails before then (not
-signed in, a bad model, a limit) is an ordinary HTTP error. If nothing has arrived after 15
+an API key, a bad model, a limit) is an ordinary HTTP error. If nothing has arrived after 15
 seconds the stream starts anyway and sends `: keep-alive` comments; an error after that is
 sent as an `error` event followed by `[DONE]`. A structured answer (`response_format`) is sent
 as one chunk. With `tools` the calls are held until the reply is complete and parsed. Its words
@@ -160,7 +165,7 @@ failure as one of seven kinds, and the server maps it to a status; the `code` sa
 | Kind | Status | Default `code` | Other codes |
 |---|---|---|---|
 | `bad_request` | 400 | `bad_request` | `context_length_exceeded` (the CLI's own, or a `response_format` schema over 120 KiB for Claude), `invalid_json_schema`; `model_not_found` is sent as 404 |
-| `auth` | 401 | `not_authenticated` | |
+| `auth` | 401 | `not_authenticated` | The provider has no API key and plan login is off: the message names the key to set. Also a login or key the CLI rejected. |
 | `rate_limit` | 429 | `rate_limited` | |
 | `internal` | 500 | `internal_error` | `cli_error`, `empty_reply` |
 | `unsupported` | 501 | `unsupported` | `cli_unsupported`: the CLI lacks `--json-schema` (Claude) or `--output-schema` (Codex) |
@@ -179,7 +184,7 @@ The server's own errors:
 | 405 / 411 | `method_not_allowed`, `length_required` | |
 | 413 / 415 | `request_too_large`, `unsupported_media_type` | Body over the cap; not `application/json`. |
 | 502 | `upstream_invalid_tool_call` | The model's answer to a request with `tools` did not fit; see Tool calls. |
-| 503 | `cli_not_found` | The provider's CLI cannot be run: install it or pass `--bin`. Codex also lands here when it is not signed in, which `/health` shows as `false`. |
+| 503 | `cli_not_found` | The provider's CLI cannot be run: install it or pass `--bin`. |
 
 ## Operations
 
@@ -209,9 +214,10 @@ The server's own errors:
   underscore is part of the suffix, so `GITHUB_TOKEN` goes, while a variable named just
   `TOKEN` stays, and so does one that hides a secret under a plain name, such as
   `DATABASE_URL`. `OPENAI_SHIM_API_KEY` is always dropped. Names kept although they match: the
-  provider's own (for Claude `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and
-  `CLAUDE_CODE_OAUTH_TOKEN`; for Codex `OPENAI_API_KEY` and `CODEX_API_KEY`) and anything named
-  by `--pass-env`. `HOME` and `CODEX_HOME`, where the logins are found, match no suffix, so
+  provider's own (for Claude `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and, only with
+  `--plan-login`, `CLAUDE_CODE_OAUTH_TOKEN`, which is dropped otherwise even if `--pass-env`
+  names it; for Codex `OPENAI_API_KEY` and `CODEX_API_KEY`) and anything named by
+  `--pass-env`. `HOME` and `CODEX_HOME`, where the logins are found, match no suffix, so
   they pass like `PATH`. It is a denylist, not an allowlist: start the server from a shell
   that holds only what the CLIs may see if you cannot vouch for the rest.
 - **Host header.** With no key set, the name in `Host` (the port is ignored) must be
@@ -223,5 +229,7 @@ The server's own errors:
   token counts for completions. Prompts, responses and keys are never logged.
 - **TLS and browsers.** There is no TLS and no CORS. Put a reverse proxy in front if the
   port is reachable over a network, and keep the key set.
-- **Which credential.** If the provider's API key is set the CLI uses it, otherwise it uses
-  the login it already has.
+- **Which credential.** The CLI uses the provider's API key. With no key a provider is not
+  ready (`false` in `/health`, a 401 `not_authenticated` to a request), unless `--plan-login`
+  lets it use the login it already has. A blank key does not count. Codex is given the key it
+  uses as `CODEX_API_KEY`, which `codex exec` reads, so the key runs and not a stored login.

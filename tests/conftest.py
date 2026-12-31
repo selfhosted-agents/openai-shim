@@ -47,15 +47,16 @@ def serve(monkeypatch, tmp_path, servers):
         server = serve("chat_streamed.jsonl", timeout_s=5)
 
     `env` sets FAKE_CLI_* variables for the run, `provider_settings` and `pass_env` go to
-    the provider, and every other keyword is a `ServerConfig` field. `server.calls()` is how the fake was
-    called.
+    the provider, `plan_login` (on here, off by default in the product) is the server-wide setting,
+    and every other keyword is a `ServerConfig` field. `server.calls()` is how the fake was called.
     """
     log = tmp_path / "fake-cli.log"
 
     def make(transcript: str | None = None, *, name: str = "claude", env: dict | None = None,
-             provider_settings: dict | None = None, pass_env=(), **config) -> LiveServer:
+             provider_settings: dict | None = None, pass_env=(), plan_login: bool = True,
+             **config) -> LiveServer:
         fake_env(monkeypatch, name, log, transcript, **(env or {}))
-        router = make_router(name, pass_env, **(provider_settings or {}))
+        router = make_router(name, pass_env, plan_login, **(provider_settings or {}))
         server = _start(LiveServer(router, config), servers)
         server.log = log
         return server
