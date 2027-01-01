@@ -36,6 +36,8 @@ $ curl -s http://127.0.0.1:8765/v1/chat/completions \
  "prompt_tokens_details":{"cached_tokens":0}},"x_cost_usd":0.000737}
 ```
 
+The example uses the `openai` package, which the shim itself does not install: `pip install openai` (or `uv add openai`) in the client's environment first.
+
 ```python
 from openai import OpenAI
 
