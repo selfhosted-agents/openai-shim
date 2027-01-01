@@ -36,7 +36,7 @@ openai-shim = "openai_shim.cli:main"
 dev = ["pytest>=8", "ruff==0.17.8", "openai>=1.40"]
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling==1.33.0"]  # pinned: it runs in the release build; moves by a PR
 build-backend = "hatchling.build"
 
 [tool.hatch.version]

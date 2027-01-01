@@ -2,13 +2,15 @@ name: ci
 
 # Every action is pinned by full commit SHA (its tag in the comment), so a moved or compromised tag changes nothing; a pin
 # moves only by a reviewed PR, which Dependabot opens weekly. Checkout keeps no token on disk (persist-credentials: false)
-# and no cache is restored, so one run's files never reach another's.
+# and no cache is restored, so one run's files never reach another's. uv is pinned too, here and in release.yml, and moves by
+# hand: Dependabot does not see it.
 
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:   # release.yml runs these jobs on the tagged commit before it publishes
 
 permissions:
   contents: read
@@ -32,6 +34,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: "0.14.0"
           enable-cache: false
       - name: interpreter
         run: uv run --python ${{ matrix.python }} python -VV
@@ -47,6 +50,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: "0.14.0"
           enable-cache: false
       - run: uvx --from ruff==0.17.8 ruff check .   # moves only with the pin in pyproject.toml, by a PR
       - run: uv build --wheel
