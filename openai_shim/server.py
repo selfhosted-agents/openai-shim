@@ -7,9 +7,9 @@ providers run the CLIs. The command line is `cli.py`.
 What it guards:
 
   * Loopback by default. Binding anywhere else needs OPENAI_SHIM_API_KEY, compared in
-    constant time. With no key, a request must carry a loopback `Host` header (a page
-    rebinding its DNS name to 127.0.0.1 cannot) and a JSON content type (a cross-origin
-    form post cannot).
+    constant time, and plan login off. With no key, a request must carry a loopback `Host`
+    header (a page rebinding its DNS name to 127.0.0.1 cannot) and a JSON content type (a
+    cross-origin form post cannot).
   * Bodies are capped, header, body and write waits are timed, and a run has a wall-clock
     limit.
   * A client that goes away, stops reading or times out stops the CLI and everything it
@@ -28,6 +28,7 @@ import logging
 import math
 import re
 import shutil
+import socket
 import tempfile
 import time
 from dataclasses import dataclass
@@ -72,11 +73,14 @@ class ServerConfig:
     host: str = "127.0.0.1"
     port: int = DEFAULT_PORT
     api_key: str | None = None  # bearer key clients must send; None means loopback only
+    plan_login: bool = False  # a provider may use its CLI's own sign-in; means loopback only, key or not
     timeout_s: float = 600.0  # wall clock for one run, queueing excluded
     max_body_bytes: int = 8 * 1024 * 1024
     max_concurrency: int = 4
 
     def __post_init__(self) -> None:  # validated once, whoever builds it
+        if self.plan_login and not is_loopback(self.host):
+            raise _plan_login_exposed(self.host)
         if not is_loopback(self.host) and not self.api_key:
             raise ConfigError(
                 f"Refusing to listen on {self.host!r} without a key. Anything that can "
@@ -88,6 +92,12 @@ class ServerConfig:
             raise ConfigError("--timeout must be a positive, finite number of seconds.")
         if self.max_concurrency < 1 or self.max_body_bytes < 1:
             raise ConfigError("--max-concurrency and --max-body-mb must be positive.")
+
+
+def _plan_login_exposed(host: str) -> ConfigError:
+    return ConfigError(
+        f"Refusing to listen on {host!r} with plan sign-in on, because other machines could then "
+        f"use your own plan: use --host 127.0.0.1, or --no-plan-login and the provider's API key.")
 
 
 def is_loopback(host: str) -> bool:
@@ -282,6 +292,11 @@ class Server:
     # -- lifecycle ---------------------------------------------------------------------
 
     async def start(self) -> None:
+        if self.config.plan_login:  # `localhost` is only a name: a hosts file can point it elsewhere
+            for *_, address in await asyncio.get_running_loop().getaddrinfo(
+                    self.config.host, self.config.port, type=socket.SOCK_STREAM):
+                if not is_loopback(address[0]):
+                    raise _plan_login_exposed(address[0])
         providers = self.router.providers
         found = await asyncio.gather(*(p.probe() for p in providers.values()))
         self.available = dict(zip(providers, found, strict=True))

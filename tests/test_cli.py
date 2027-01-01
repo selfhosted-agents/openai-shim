@@ -20,7 +20,7 @@ def serving(monkeypatch):
     """Replace the server loop, and collect what `serve` would have started it with."""
     started = []
 
-    async def fake_serve(config, router, plan_login=False):
+    async def fake_serve(config, router):
         started.append((config, router))
 
     monkeypatch.setattr(cli_module, "_serve", fake_serve)
@@ -147,7 +147,7 @@ def test_a_timeout_or_body_cap_that_is_not_a_finite_positive_number_is_refused(
 
 
 def test_a_port_that_cannot_be_bound_is_a_clear_error(monkeypatch, capsys):
-    async def refuse(config, router, plan_login=False):
+    async def refuse(config, router):
         raise OSError(98, "Address already in use")
 
     monkeypatch.setattr(cli_module, "_serve", refuse)
@@ -176,7 +176,7 @@ def test_serve_help_runs_as_a_module():
 
 
 
-# -------------------------------------------------- plan login: off unless asked for, in three ways
+# -------------------------------------------------- plan login: off unless asked for, never beyond loopback
 
 @pytest.fixture
 def plan_env(monkeypatch):
@@ -224,36 +224,73 @@ def test_a_bad_environment_value_is_refused_even_when_the_flag_is_given(serving,
     assert "OPENAI_SHIM_PLAN_LOGIN" in capsys.readouterr().err and serving == []
 
 
-def test_the_config_file_sets_plan_login_and_the_flag_adds_to_it(serving, plan_env, tmp_path):
-    cfg = tmp_path / "c.toml"
-    cfg.write_text("plan_login = true\n")
-    assert main(["serve", "--config", str(cfg)]) == 0
-    assert plan_login_of(serving) == {True}
-    cfg.write_text("plan_login = false\n")
-    assert main(["serve", "--config", str(cfg)]) == 0
+@pytest.mark.parametrize(("flag", "env", "file", "expected"), [
+    (None, None, None, False),
+    (None, None, True, True),
+    (None, None, False, False),
+    (None, "", True, True),        # empty is unset: it says nothing
+    (None, "0", True, False),      # a stale file does not beat the environment
+    (None, "1", False, True),
+    ("--no-plan-login", None, True, False),
+    ("--no-plan-login", "1", True, False),
+    ("--plan-login", "0", False, True),
+])
+def test_plan_login_is_the_flag_then_the_environment_then_the_file(
+        serving, plan_env, tmp_path, flag, env, file, expected):
+    args = ["serve"]
+    if file is not None:
+        cfg = tmp_path / "c.toml"
+        cfg.write_text(f"plan_login = {str(file).lower()}\n")
+        args += ["--config", str(cfg)]
+    if env is not None:
+        plan_env.setenv("OPENAI_SHIM_PLAN_LOGIN", env)
+    assert main([*args, flag] if flag else args) == 0
+    assert plan_login_of(serving) == {expected}
+    assert serving[-1][0].plan_login is expected, "the server is told too"
+
+
+@pytest.mark.parametrize("server_key", [None, "the-key"])
+@pytest.mark.parametrize("source", ["flag", "environment", "file"])
+def test_plan_login_beyond_loopback_is_refused_wherever_it_was_turned_on(
+        serving, plan_env, tmp_path, capsys, source, server_key):
+    args = ["serve", "--host", "0.0.0.0"]
+    if server_key:
+        plan_env.setenv(API_KEY_ENV, server_key)
+    plan_env.setenv("ANTHROPIC_API_KEY", "not-a-real-key")  # a provider's key changes nothing
+    if source == "flag":
+        args.append("--plan-login")
+    elif source == "environment":
+        plan_env.setenv("OPENAI_SHIM_PLAN_LOGIN", "1")
+    else:
+        cfg = tmp_path / "c.toml"
+        cfg.write_text("plan_login = true\n")
+        args += ["--config", str(cfg)]
+    assert main(args) == 2 and serving == []
+    err = capsys.readouterr().err
+    assert len(err.splitlines()) == 1 and "--no-plan-login" in err and "--host 127.0.0.1" in err
+    assert API_KEY_ENV not in err, "a server key would not help, so it is not suggested"
+
+
+def test_plan_login_beyond_loopback_is_refused_with_key_auto_and_prints_no_key(
+        serving, plan_env, capsys):
+    assert main(["serve", "--host", "0.0.0.0", "--key", "auto", "--plan-login"]) == 2
+    assert "key for this run" not in capsys.readouterr().err and serving == []
+
+
+def test_turning_plan_login_off_lets_a_keyed_server_leave_loopback(serving, plan_env):
+    plan_env.setenv(API_KEY_ENV, "the-key")
+    plan_env.setenv("OPENAI_SHIM_PLAN_LOGIN", "1")
+    assert main(["serve", "--host", "0.0.0.0", "--no-plan-login"]) == 0
     assert plan_login_of(serving) == {False}
-    assert main(["serve", "--config", str(cfg), "--plan-login"]) == 0
-    assert plan_login_of(serving) == {True}
-
-
-def test_the_serve_loop_is_told_whether_plan_login_is_on(monkeypatch, plan_env):
-    told = []
-
-    async def record(config, router, plan_login=False):
-        told.append(plan_login)
-
-    monkeypatch.setattr(cli_module, "_serve", record)
-    monkeypatch.delenv(API_KEY_ENV, raising=False)
-    main(["serve"])
-    main(["serve", "--plan-login"])
-    assert told == [False, True]
 
 
 def test_the_banner_says_whether_plan_login_is_off_or_on_in_one_line_each():
     server = Server(ServerConfig(), make_router("claude"))
     server.available = {"claude": True}
     off = [line for line in cli_module._banner(server) if line.startswith("plan login")]
-    on = [line for line in cli_module._banner(server, plan_login=True) if line.startswith("plan login")]
+    server = Server(ServerConfig(plan_login=True), make_router("claude"))
+    server.available = {"claude": True}
+    on = [line for line in cli_module._banner(server) if line.startswith("plan login")]
     assert off == ["plan login: off — providers run only on their API keys"]
     assert on == ["plan login: on — a provider with no API key uses your CLI's own sign-in; "
                   "your provider's terms apply"]
@@ -275,4 +312,5 @@ def test_the_banner_warning_for_a_provider_with_no_key_names_the_key_not_the_bin
 def test_serve_help_lists_plan_login():
     out = subprocess.run([sys.executable, "-m", "openai_shim", "serve", "--help"],
                          capture_output=True, text=True, timeout=60)
-    assert "--plan-login" in out.stdout and "OPENAI_SHIM_PLAN_LOGIN" in out.stdout
+    assert "--plan-login" in out.stdout and "--no-plan-login" in out.stdout
+    assert "OPENAI_SHIM_PLAN_LOGIN" in out.stdout

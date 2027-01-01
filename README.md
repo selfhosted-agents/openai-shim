@@ -60,7 +60,10 @@ openai-shim serve
 
 In the container's client: base URL `http://host.docker.internal:8765/v1`, API key the same `OPENAI_SHIM_API_KEY` value. To try it without exporting one, `openai-shim serve --key auto` makes a key, prints it once to stderr and uses it; it is new at every start.
 
-Docker Desktop reaches a shim bound to `127.0.0.1`. On Linux, run the container with `--add-host=host.docker.internal:host-gateway` and serve beyond loopback with `serve --host 0.0.0.0`, which is allowed because a key is set. There is no TLS, so keep the port off untrusted networks.
+Docker Desktop reaches a shim bound to `127.0.0.1`. On Linux a container does not, and what to do depends on how the shim signs in:
+
+- **With a provider's API key:** run the container with `--add-host=host.docker.internal:host-gateway` and serve beyond loopback with `serve --host 0.0.0.0`, which needs `OPENAI_SHIM_API_KEY` set. There is no TLS, so keep the port off untrusted networks.
+- **With `--plan-login`:** `--host 0.0.0.0` is refused, key or not. Leave the shim on `127.0.0.1`, run the container with `--network=host`, and use the base URL `http://127.0.0.1:8765/v1`. That container then shares all of the host's network, so do this only with one you trust.
 
 ## Run it in the background
 
@@ -172,14 +175,14 @@ Send `tools` as you would to OpenAI and run your own tool loop. The model only p
 ## Safety defaults
 
 - **A plain model.** One turn, no project instructions, plugins or MCP servers (but the shim's own tool bridge), nothing saved to the CLI's history, and no permission-bypass flag, ever. Claude runs with its built-in tools off, in one fixed, empty folder; Codex cannot run without tools, see Providers.
-- **Loopback only.** Any other `--host` is refused unless `OPENAI_SHIM_API_KEY` is set; clients then send it as a bearer token, compared in constant time. Without a key, requests need a loopback `Host` header and a JSON content type.
+- **Loopback only.** Any other `--host` is always refused with plan sign-in on, and otherwise unless `OPENAI_SHIM_API_KEY` is set; clients then send it as a bearer token, compared in constant time. Without a key, requests need a loopback `Host` header and a JSON content type.
 - **Bounded.** 8 MB body cap, 10 minute timeout, 4 concurrent runs. A disconnect or timeout kills the CLI and everything it started. The CLI gets an environment without credentials, except its provider's API key (and, with `--plan-login`, its sign-in token). Prompts and keys are never logged.
 
 ## Auth and terms
 
 With an API key you can usually call the provider's API directly, without the shim. The shim also runs on one: `ANTHROPIC_API_KEY` for Claude, `CODEX_API_KEY` (or `OPENAI_API_KEY`) for Codex. Both providers recommend keys for programs and automation, and a key is the only option for anything shared or reachable over a network.
 
-A subscription plan's sign-in is off by default. `serve --plan-login` (or `OPENAI_SHIM_PLAN_LOGIN=1`) lets a provider with no key fall back to its CLI's own sign-in. Turn it on only if that provider's current terms allow your use:
+A subscription plan's sign-in is off by default. `serve --plan-login` (or `OPENAI_SHIM_PLAN_LOGIN=1`) lets a provider with no key fall back to its CLI's own sign-in, and the shim then listens on this machine only: any `--host` but loopback is refused. `--no-plan-login` turns it off whatever the environment or config file says. Turn it on only if that provider's current terms allow your use:
 
 | Provider | Its terms, as last checked (2026-12-31) | Read |
 |---|---|---|

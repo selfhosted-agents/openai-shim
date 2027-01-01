@@ -40,7 +40,7 @@ A `v*` tag publishes to PyPI from `.github/workflows/release.yml`, through trust
 
 A pending publisher does not reserve the name, so tag soon after. Optionally, add required reviewers to the `pypi` environment in the repository's settings, so a tag waits for approval.
 
-To release: set `__version__` in `openai_shim/__init__.py`, give the `CHANGELOG.md` entry its date, merge, then `git tag v<version> && git push origin v<version>`. The run fails, before anything is published, if the tag is not the version that was built. `uv build` shows locally what it would upload.
+To release: set `__version__` in `openai_shim/__init__.py`, give the `CHANGELOG.md` entry its date, merge, then `git tag v<version> && git push origin v<version>`. The run fails, before anything is published, if any CI job fails on the tagged commit or the tag is not the version that was built. The build tools are pinned and move by hand: hatchling in `pyproject.toml`, uv in both workflows. `uv build` shows locally what it would upload.
 
 By contributing you agree that your contribution is licensed under the [MIT licence](LICENSE).
 

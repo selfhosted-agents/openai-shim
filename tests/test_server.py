@@ -24,7 +24,7 @@ from openai_shim import cli as cli_module
 from openai_shim import server as server_module
 from openai_shim.providers.base import Done, Error, TextDelta, Usage
 from openai_shim.router import Router
-from openai_shim.server import API_KEY_ENV, ServerConfig, is_loopback
+from openai_shim.server import API_KEY_ENV, Server, ServerConfig, is_loopback
 from openai_shim.wire import ApiError
 
 from .conftest import records
@@ -699,6 +699,44 @@ def test_a_non_loopback_bind_needs_a_key():
         assert API_KEY_ENV in str(exc.value)
         ServerConfig(host=host, api_key=KEY)
     ServerConfig(host="127.0.0.1")
+
+
+def test_plan_login_binds_only_to_loopback_even_with_a_key():
+    from openai_shim.config import ConfigError
+
+    # A name is refused whatever it resolves to now: that can change after the check.
+    for host in ("0.0.0.0", "::", "[::]", "", "0", "192.0.2.20", "myhost.example", "localhost.example"):
+        for key in (None, KEY):
+            with pytest.raises(ConfigError, match="plan sign-in"):
+                ServerConfig(host=host, api_key=key, plan_login=True)
+    for host in ("127.0.0.1", "::1", "localhost"):
+        ServerConfig(host=host, plan_login=True)
+
+
+@pytest.mark.parametrize("plan_login", [True, False])
+def test_plan_login_is_refused_when_localhost_resolves_elsewhere(monkeypatch, plan_login):
+    """An edited hosts file can point `localhost` at a network address."""
+    import socket
+
+    from openai_shim.config import ConfigError
+
+    from .kit import make_router
+
+    bound = []
+
+    async def resolve(self, host, port, **kw):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (a, port)) for a in ("127.0.0.1", "192.0.2.20")]
+
+    async def bind(*args, **kwargs):
+        bound.append(args)
+        raise OSError("stop here")
+
+    monkeypatch.setattr(asyncio.base_events.BaseEventLoop, "getaddrinfo", resolve)
+    monkeypatch.setattr(asyncio, "start_server", bind)
+    server = Server(ServerConfig(host="localhost", port=0, plan_login=plan_login), make_router())
+    with pytest.raises(ConfigError if plan_login else OSError):
+        asyncio.run(server.start())
+    assert bool(bound) is not plan_login, "refused before anything listens"
 
 
 @pytest.mark.parametrize("fields", [

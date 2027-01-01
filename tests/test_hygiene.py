@@ -146,3 +146,31 @@ def test_the_package_has_no_runtime_dependencies():
 
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     assert project["dependencies"] == []
+
+
+def _jobs(workflow: str) -> dict[str, str]:
+    """Each job's text, by name. By indentation, as the tree has no YAML parser to import."""
+    text = (ROOT / ".github/workflows" / workflow).read_text().split("\njobs:\n", 1)[1]
+    parts = re.split(r"^  ([\w-]+):\n", text, flags=re.M)
+    return dict(zip(parts[1::2], parts[2::2], strict=True))
+
+
+def test_nothing_is_published_unless_the_tests_passed_on_the_tagged_commit():
+    jobs = _jobs("release.yml")
+    assert re.search(r"^    uses: \./\.github/workflows/ci\.yml$", jobs["test"], re.M)
+    assert re.search(r"^    needs: \[test, build\]$", jobs["publish"], re.M)
+    # A status function in `if` would let the job run after a failure.
+    assert not re.search(r"always\(|failure\(|cancelled\(|continue-on-error", "".join(jobs.values()))
+    assert "\n  workflow_call:" in (ROOT / ".github/workflows/ci.yml").read_text()
+    assert "pytest" in _jobs("ci.yml")["test"]
+    assert [name for name, job in jobs.items() if "gh-action-pypi-publish" in job] == ["publish"]
+
+
+def test_the_build_tools_are_pinned_to_one_version():
+    import tomllib
+
+    requires = tomllib.loads((ROOT / "pyproject.toml").read_text())["build-system"]["requires"]
+    assert requires and all(re.fullmatch(r"[\w-]+==[\d.]+", r) for r in requires), requires
+    jobs = "".join("".join(_jobs(w).values()) for w in ("ci.yml", "release.yml"))
+    pins = re.findall(r'^          version: "(\d+\.\d+\.\d+)"$', jobs, re.M)
+    assert len(pins) == jobs.count("astral-sh/setup-uv@") and len(set(pins)) == 1, pins

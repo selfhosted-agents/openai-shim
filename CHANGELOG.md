@@ -36,10 +36,12 @@ First release, under the MIT licence.
   login with its key from an env file and its log in a file.
 - **Auth.** Plan sign-in is off by default: a provider runs on its API key, and `--plan-login`
   (or `OPENAI_SHIM_PLAN_LOGIN=1`, or `plan_login = true` in the config file) turns the old
-  fallback back on. Without a key a provider is not ready: `/health` says `false` and a
+  fallback back on. The flag wins over the variable and the variable over the file, and each can
+  say off: `--no-plan-login`, `OPENAI_SHIM_PLAN_LOGIN=0`, `plan_login = false`. With it on, any
+  `--host` but loopback is refused at start, even with `OPENAI_SHIM_API_KEY` set. Without a key a provider is not ready: `/health` says `false` and a
   request is a 401 that names the key to set. A Claude plan token
   (`CLAUDE_CODE_OAUTH_TOKEN`) is not passed to the CLI unless plan login is on.
 - **Safety.** Loopback by default; a bearer key from `OPENAI_SHIM_API_KEY` is required for any
-  other bind. Credentials are stripped from the CLI's environment except its provider's key, bodies
+  other bind, and plan sign-in must be off. Credentials are stripped from the CLI's environment except its provider's key, bodies
   are capped, runs are timed and limited, and the CLI's process group is killed on disconnect
   or timeout.

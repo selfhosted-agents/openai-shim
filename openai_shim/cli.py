@@ -36,7 +36,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "serve", help="serve the OpenAI-compatible API")
     serve.set_defaults(func=_cmd_serve)
     serve.add_argument("--host", default="127.0.0.1",
-                       help=f"address to bind (default 127.0.0.1; anything else needs {API_KEY_ENV})")
+                       help=f"address to bind (default 127.0.0.1; anything else needs {API_KEY_ENV} "
+                            f"and plan login off)")
     serve.add_argument("--port", type=int, default=DEFAULT_PORT,
                        help=f"port to listen on (default {DEFAULT_PORT}; 0 picks a free one)")
     serve.add_argument("--key", choices=["auto"],
@@ -58,9 +59,10 @@ def _build_parser() -> argparse.ArgumentParser:
                        help="model ids to list for a provider")
     serve.add_argument("--effort", action="append", default=[], metavar="PROVIDER=LEVEL",
                        help="reasoning effort for a provider when a request sends none")
-    serve.add_argument("--plan-login", action="store_true",
+    serve.add_argument("--plan-login", action=argparse.BooleanOptionalAction, default=None,
                        help=f"let a provider with no API key use its CLI's own plan sign-in (or set "
-                            f"{PLAN_LOGIN_ENV}=1); off by default, check the provider's terms first")
+                            f"{PLAN_LOGIN_ENV}=1 or 0); off by default, loopback only, check the provider's "
+                            f"terms first")
     serve.add_argument("--pass-env", action="append", default=[], metavar="NAME",
                        help="pass this environment variable to the CLIs even if its name "
                             "looks like a credential (repeatable)")
@@ -69,14 +71,14 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _banner(server: Server, plan_login: bool = False) -> list[str]:
+def _banner(server: Server) -> list[str]:
     cfg = server.config
     shown = f"[{cfg.host}]" if ":" in cfg.host and not cfg.host.startswith("[") else cfg.host
     lines = [f"openai-shim serving http://{shown}:{server.port}/v1",
              "clients must send the bearer key" if cfg.api_key
              else "no key set: loopback requests only",
              "plan login: on — a provider with no API key uses your CLI's own sign-in; your "
-             "provider's terms apply" if plan_login
+             "provider's terms apply" if cfg.plan_login
              else "plan login: off — providers run only on their API keys"]
     for name, provider in server.router.providers.items():
         tag = " (default)" if name == server.router.default else ""
@@ -87,10 +89,10 @@ def _banner(server: Server, plan_login: bool = False) -> list[str]:
     return lines
 
 
-async def _serve(config: ServerConfig, router: Router, plan_login: bool = False) -> None:
+async def _serve(config: ServerConfig, router: Router) -> None:
     server = Server(config, router)
     await server.start()
-    for line in _banner(server, plan_login):
+    for line in _banner(server):
         LOG.info("%s", line)
     main_task = asyncio.current_task()
     if os.name == "posix" and main_task is not None:
@@ -121,15 +123,16 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     if not 0 < args.max_body_mb < math.inf:  # also false for nan
         raise ConfigError("--max-body-mb must be a positive, finite number.")
     api_key, made = _server_key(args.key)
-    config = ServerConfig(
-        host=args.host, port=args.port, api_key=api_key,
-        timeout_s=args.timeout, max_concurrency=args.max_concurrency,
-        max_body_bytes=int(args.max_body_mb * 1024 * 1024))
     settings = load_toml(args.config) if args.config else Settings()
     env_plan_login = plan_login_from_env()  # read always, so a bad value is refused even with the flag
     settings = with_overrides(
         settings, default_provider=args.default_provider, bins=args.bin, models=args.models,
-        efforts=args.effort, plan_login=args.plan_login or env_plan_login)
+        efforts=args.effort,
+        plan_login=env_plan_login if args.plan_login is None else args.plan_login)
+    config = ServerConfig(
+        host=args.host, port=args.port, api_key=api_key, plan_login=settings.plan_login,
+        timeout_s=args.timeout, max_concurrency=args.max_concurrency,
+        max_body_bytes=int(args.max_body_mb * 1024 * 1024))
     router = build_router(settings, only=args.only, pass_env=args.pass_env)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(message)s", datefmt="%H:%M:%S", stream=sys.stderr)
@@ -137,7 +140,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         print(f"openai-shim: API key for this run: {api_key}  (clients send it as their API "
               f"key; set {API_KEY_ENV} to keep one across restarts)", file=sys.stderr, flush=True)
     try:
-        asyncio.run(_serve(config, router, settings.plan_login))
+        asyncio.run(_serve(config, router))
     except asyncio.CancelledError:
         return 0
     except OSError as exc:

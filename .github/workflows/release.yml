@@ -1,9 +1,10 @@
 name: release
 
 # A `v*` tag builds the sdist and wheel and publishes them to PyPI through trusted publishing (OIDC): no token and no secret
-# exist anywhere. Until the owner registers the pending publisher on pypi.org (see CONTRIBUTING.md, "Releasing"), the publish
-# job's token exchange is refused and the run fails, which changes nothing. Every action is pinned by full commit SHA, as in
-# ci.yml, and moves only by a reviewed Dependabot PR.
+# exist anywhere. Nothing is published unless every job of ci.yml passes on the tagged commit. Until the owner registers the
+# pending publisher on pypi.org (see CONTRIBUTING.md, "Releasing"), the publish job's token exchange is refused and the run
+# fails, which changes nothing. Every action is pinned by full commit SHA, as in ci.yml, and moves only by a reviewed
+# Dependabot PR.
 
 on:
   push:
@@ -13,6 +14,9 @@ permissions:
   contents: read
 
 jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -22,6 +26,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: "0.14.0"
           enable-cache: false
       - run: uv build
       - name: the tag is the version
@@ -37,7 +42,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: build
+    needs: [test, build]
     if: github.repository == 'selfhosted-agents/openai-shim'
     runs-on: ubuntu-latest
     timeout-minutes: 10
