@@ -127,7 +127,8 @@ def test_plan_login_in_the_file_must_be_true_or_false(tmp_path):
         assert "plan_login" in str(exc.value), text
 
 
-def test_the_flag_turns_plan_login_on_and_leaves_the_files_choice_when_not_given():
+def test_an_override_sets_plan_login_either_way_and_none_leaves_the_files_choice():
+    assert with_overrides(Settings(plan_login=True), plan_login=False).plan_login is False
     assert with_overrides(Settings(), plan_login=True).plan_login is True
     assert with_overrides(Settings()).plan_login is False
     assert with_overrides(Settings(plan_login=True)).plan_login is True
@@ -141,13 +142,16 @@ def test_plan_login_reaches_every_provider():
         assert len(router.providers) == len(providers.names())
 
 
-def test_the_environment_variable_takes_1_true_or_yes(monkeypatch):
+def test_the_environment_variable_says_on_off_or_nothing(monkeypatch):
     monkeypatch.delenv("OPENAI_SHIM_PLAN_LOGIN", raising=False)
-    assert plan_login_from_env() is False
+    assert plan_login_from_env() is None
+    for value in ("", "  "):
+        monkeypatch.setenv("OPENAI_SHIM_PLAN_LOGIN", value)
+        assert plan_login_from_env() is None, "empty is unset"
     for value in ("1", "true", "True", "YES", " yes "):
         monkeypatch.setenv("OPENAI_SHIM_PLAN_LOGIN", value)
         assert plan_login_from_env() is True, value
-    for value in ("", "0", "false", "no"):
+    for value in ("0", "false", "No"):
         monkeypatch.setenv("OPENAI_SHIM_PLAN_LOGIN", value)
         assert plan_login_from_env() is False, value
     monkeypatch.setenv("OPENAI_SHIM_PLAN_LOGIN", "maybe")

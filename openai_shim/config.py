@@ -84,16 +84,18 @@ def load_toml(path: str) -> Settings:
     return Settings(default, parsed, plan_login)
 
 
-def plan_login_from_env() -> bool:
-    """Whether `OPENAI_SHIM_PLAN_LOGIN` turns plan login on: 1, true or yes. Unset, empty, 0, false
-    and no leave it off; any other value is refused rather than guessed at."""
+def plan_login_from_env() -> bool | None:
+    """What `OPENAI_SHIM_PLAN_LOGIN` says: 1, true or yes is on, 0, false or no is off, and unset
+    or empty is None, which leaves it to the file. Anything else is refused, not guessed at."""
     value = (os.environ.get(PLAN_LOGIN_ENV) or "").strip().lower()
-    if value in ("", "0", "false", "no"):
+    if not value:
+        return None
+    if value in ("0", "false", "no"):
         return False
     if value in ("1", "true", "yes"):
         return True
-    raise ConfigError(f"{PLAN_LOGIN_ENV} must be 1, true or yes to turn plan login on, or left "
-                      "unset (or 0, false, no) to keep it off.")
+    raise ConfigError(f"{PLAN_LOGIN_ENV} must be 1, true or yes to turn plan login on, or 0, "
+                      "false or no to turn it off.")
 
 
 def _pairs(items: Iterable[str], flag: str) -> list[tuple[str, str]]:
@@ -108,10 +110,10 @@ def _pairs(items: Iterable[str], flag: str) -> list[tuple[str, str]]:
 
 def with_overrides(
     settings: Settings, *, default_provider: str | None = None, bins: Iterable[str] = (),
-    models: Iterable[str] = (), efforts: Iterable[str] = (), plan_login: bool = False,
+    models: Iterable[str] = (), efforts: Iterable[str] = (), plan_login: bool | None = None,
 ) -> Settings:
-    """`settings` with flag values on top. The flags take PROVIDER=VALUE; `plan_login` can only
-    turn plan login on, so the file's `true` is never undone by a flag that was not given."""
+    """`settings` with flag values on top. The flags take PROVIDER=VALUE; `plan_login`
+    is the flag's or the environment's word, and None leaves the file's."""
     merged = dict(settings.providers)
 
     def set_(flag: str, items: Iterable[str], field_: str, convert=lambda v: v) -> None:
@@ -124,7 +126,7 @@ def with_overrides(
     set_("--models", models, "models", lambda v: tuple(m for m in v.split(",") if m))
     set_("--effort", efforts, "effort")
     return Settings(default_provider or settings.default_provider, merged,
-                    settings.plan_login or plan_login)
+                    settings.plan_login if plan_login is None else plan_login)
 
 
 def build_router(

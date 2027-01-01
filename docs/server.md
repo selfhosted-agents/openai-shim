@@ -8,7 +8,7 @@ the quick start; this page has the details.
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--host` | `127.0.0.1` | Address to bind. Anything but loopback needs `OPENAI_SHIM_API_KEY`. |
+| `--host` | `127.0.0.1` | Address to bind. Anything but loopback needs `OPENAI_SHIM_API_KEY`, and is refused with plan login on, key or not. |
 | `--port` | `8765` | Port; `0` picks a free one (the startup log prints it). |
 | `--key auto` | | Make a random API key at start, print it once to stderr, and require it, in place of `OPENAI_SHIM_API_KEY` (both set is refused). A new key at every start; no flag leaves the default as it is. |
 | `--timeout SECONDS` | `600` | Wall-clock limit for one run, queueing excluded. Positive and finite: `nan` and `inf` are refused. |
@@ -20,7 +20,7 @@ the quick start; this page has the details.
 | `--bin PROVIDER=PATH` | the CLI's name | The executable to run. Repeatable. |
 | `--models PROVIDER=A,B` | the provider's own | Ids listed under `/v1/models`. Repeatable. |
 | `--effort PROVIDER=LEVEL` | none | Effort used when a request sends no `reasoning_effort`. Repeatable. |
-| `--plan-login` | off | Let a provider with no API key use its CLI's own plan sign-in. Check the provider's terms first ([README](../README.md#auth-and-terms)). Also `OPENAI_SHIM_PLAN_LOGIN=1` and `plan_login = true` in the config file. |
+| `--plan-login`, `--no-plan-login` | off | Let a provider with no API key use its CLI's own plan sign-in. Check the provider's terms first ([README](../README.md#auth-and-terms)). Loopback only. Also `OPENAI_SHIM_PLAN_LOGIN` and `plan_login` in the config file; the flag wins over both. |
 | `--pass-env NAME` | | Hand this environment variable to the CLIs despite its credential-like name, such as cloud credentials. Repeatable. |
 | `-v` | | Debug logging, including each command line with the schema replaced by its size. |
 
@@ -28,7 +28,9 @@ The key clients must send is read from `OPENAI_SHIM_API_KEY` and is never accept
 so it stays out of the process list (`--key auto` takes no secret: it makes one). It is not a provider's own credential (`ANTHROPIC_API_KEY`
 and so on): that is what the CLI uses to reach its vendor.
 
-`OPENAI_SHIM_PLAN_LOGIN` is read at start: `1`, `true` or `yes` (any case) turns plan login on; unset, empty, `0`, `false` and `no` leave it off, and anything else is refused. The flag, the variable and the config file each turn it on, and none of them turns off what another turned on.
+`OPENAI_SHIM_PLAN_LOGIN` is read at start: `1`, `true` or `yes` (any case) turns plan login on, `0`, `false` or `no` turns it off, and anything else is refused. Unset or empty, it says nothing. The flag wins over the variable, and the variable over the config file, so each can turn off what a later one turned on. With none of them, plan login is off.
+
+With plan login on, whichever of the three turned it on, the server starts only on a loopback address: `127.0.0.1`, `::1` or `localhost`. `0.0.0.0`, `::` and any other name or address are refused, even with `OPENAI_SHIM_API_KEY` set or a provider's API key present, and so is a `localhost` that resolves to another address.
 
 `python -m openai_shim serve` works as well as the `openai-shim` script. A bad flag or config
 is refused before anything listens, with exit code 2.
@@ -45,7 +47,7 @@ models = ["sonnet", "opus"]    # ids listed under /v1/models; others still work
 effort = "medium"              # Claude: none (no thinking), low to max. Codex: minimal to xhigh
 ```
 
-Flags win over the file. Unknown keys and providers are refused at start-up.
+Flags win over the file (and for `plan_login`, so does `OPENAI_SHIM_PLAN_LOGIN`). Unknown keys and providers are refused at start-up.
 
 ## Routing
 
